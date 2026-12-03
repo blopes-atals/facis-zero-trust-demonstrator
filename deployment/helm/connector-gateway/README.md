@@ -26,7 +26,9 @@ which carries the bytes, unread, to the peer zone's attested ingress, which deli
 The `peer` cluster is `STRICT_DNS` to `egress.channel.service` (default `ztd-atls-gateway-egress`) on
 `egress.channel.port` (8080); `egress.peer.address` and `egress.peer.port` are not used. `egress.peer.serverName`
 is required, a DNS name: the SNI, the Host sent and the DNS subject alternative name checked on the entry's
-certificate (zone B's entry: `ztd-edge.ztd-m3-b.svc.cluster.local`). `egress.peer.connectTimeout` defaults to
+certificate (zone B's entry, for A → B: `ztd-edge.ztd-m3-b.svc.cluster.local`; zone A's entry, for B → A:
+`ztd-edge.ztd-data.svc.cluster.local`). `egress.peer.clientTlsSecret` is optional: B → A presents no client
+certificate, since zone A's entry runs without the TRAIN allow list. `egress.peer.connectTimeout` defaults to
 15 s in this mode (5 s in the direct mode), above the attested handshake's 10 s, which runs before the
 gateway's TLS handshake can complete; the route retries once, only when the request never reached the entry:
 a connect failure (a channel refused or not yet open) or a reset before the request was sent

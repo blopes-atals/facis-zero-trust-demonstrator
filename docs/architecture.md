@@ -537,9 +537,9 @@ enforcement point in front of the protected resource, which forwards an allowed 
 resource inside the zone; the policy evaluator and the token store answer the guard. A mesh pair
 admits a caller to a port; it routes nothing.
 
-**The path, both directions.** Zone A holds the egress role and zone B the ingress role: the
-protected resource runs in zone B, and zone A runs no application that zone B calls, so zone A has
-no entry and zone B no egress route. Each row is one hop; every in-zone hop is mesh mutual TLS
+**The path, both directions.** In the direct modes zone A holds the egress role and zone B the
+ingress role: the protected resource runs in zone B, so zone A has no entry and zone B no egress
+route. Through the attested channel both directions run ([below](#through-the-attested-channel)). Each row is one hop; every in-zone hop is mesh mutual TLS
 under the destination's AuthorizationPolicy, every hop is admitted by a NetworkPolicy lane.
 
 | Hop | Source (identity) | Destination, port | Mesh rule (principal admitted) | Network lane |
@@ -579,8 +579,8 @@ gateway keeps its own TLS to zone B's entry, end to end, with its client certifi
 the entry's name and CA, and the two attested gateways carry those bytes between the zones over a
 mutually attested TLS 1.3 channel (ZT-28) without terminating or reading them. Both charts render it
 as opt-in modes (`connector-gateway`: `egress.channel`, `ingress.behindChannel`); the direct modes
-above stay the default until the rollout on the zones. As above, zone A has no entry, zone B no
-egress: the A → B direction only, in six hops.
+above stay the default until the rollout on the zones. A → B takes six hops; B → A, in the second
+table, takes the same six hop names with the zones swapped.
 
 | # | Hop (`connector-hop`) | Source (identity) | Destination, port | Mesh rule | Network lane | L7 owner |
 |---|---|---|---|---|---|---|
@@ -615,6 +615,34 @@ entry's server name), the two attested gateways' channel decisions, and the entr
 on two kind zones is `scripts/verify-connector-channel/` (its README; record
 [connector-channel-kind-2026-11-30](evidences/connector-channel-kind-2026-11-30/README.md)).
 
+**B → A.** Zone B's caller reaches zone A's entry the same way: zone B runs the attested gateway's egress
+role beside its ingress (one release, in `ztd-m3-b`) and a zone gateway in the channel mode; zone A runs
+the attested gateway's ingress role beside its egress (one release, in `ztd-data`) and an entry behind
+the channel, `ztd-edge`, in the same namespace (the attested ingress reaches only an upstream of its own
+namespace).
+
+| # | Hop (`connector-hop`) | Source (identity) | Destination, port | Mesh rule | Network lane | L7 owner |
+|---|---|---|---|---|---|---|
+| 1 | zone B caller → zone gateway (`caller-to-gateway`) | `.../ns/ztd-m3-b/sa/<caller>` (the stand-in `ztd-backend`) | `ztd-connector-gateway.ztd-m3-b`, 8080 (`http`) | `ztd-connector-gateway-callers` | `ztd-connector-gateway-callers` ingress; the caller's own egress lane (`ztd-m3-b` denies by default) | sidecar |
+| 2 | zone gateway → attested egress (`gateway-to-channel`; `caller-to-gateway` on the attested side) | `spiffe://zone-b.trust.invalid/ns/ztd-m3-b/sa/ztd-connector-gateway`; inside, its own TLS: SNI and DNS SAN `ztd-edge.ztd-data.svc.cluster.local`, no client certificate | `ztd-atls-gateway-egress.ztd-m3-b`, 8080 (`tcp-egress`) | `ztd-atls-gateway-callers` (that principal) | `ztd-connector-gateway-channel` egress, `ztd-atls-gateway-callers` ingress; `ztd-connector-gateway-dns` to the resolver | sidecar |
+| 3 | attested egress → zone A's attested ingress (`gateway-to-peer`) | `spiffe://zone-b/gateway` (zone PKI certificate, mutual attestation through cmcd) | zone A's attested ingress address, 443 | none: outside the mesh | `ztd-atls-gateway-peer` (CiliumNetworkPolicy): the egress role's account `atls-gateway-egress` and label to that address and port only | none |
+| 4 | outside → attested ingress (`outside-to-entry`) | the peer's attested egress, checked for `spiffe://zone-b/gateway` | `ztd-atls-gateway-ingress.ztd-data`, 443 → 8443 (`tcp-atls`) | `ztd-atls-gateway-public` (mesh mutual TLS off on that port only, `ztd-atls-gateway-tls`) | `ztd-atls-gateway-entry` from `sourceRanges` (zone B's outbound address) | none |
+| 5 | attested ingress → zone A entry (`entry-to-upstream` on the attested side, `channel-to-entry` on the entry's) | `spiffe://zone-a.trust.invalid/ns/ztd-data/sa/atls-gateway-ingress` (the egress role's `atls-gateway-egress` of the same namespace is refused); the bytes, intact, are the zone gateway's TLS | `ztd-edge.ztd-data`, 8443 (`https`, ClusterIP), mesh mutual TLS STRICT | `ztd-edge-channel` (that principal, no HTTP field) | `ztd-atls-gateway-upstream` egress, `ztd-edge-entry` ingress from the attested ingress's pods | sidecar |
+| 6 | entry → zone A's Participant (`entry-to-upstream`) | `.../ns/ztd-data/sa/ztd-edge` | `ztd-participant.ztd-data`, 8085 on the zones (8080 for the kind stand-in) | the Participant release's `-entry` AuthorizationPolicy (callers `ztd-data/ztd-edge`) | `ztd-edge-upstream` egress, the Participant release's `-entry` ingress | sidecar |
+
+B → A runs without the TRAIN allow list: zone A's entry requires no client certificate, zone B's zone
+gateway presents none, and no policy of zone A's data plane opens a lane to the TSPA or to a trust list
+(an allow list would need a data-plane lane to the TSPA's port, which also takes publication: data plane
+→ TSPA is DENY above). This is a declared departure from ZT-18 for B → A
+([Specifications](specifications.md)); A → B keeps the allow list. On the zones, zone A's Participant
+calls zone A's guard (`http-sample` mode); with no Connector or token store in zone A, the guard refuses
+the call (`denied`, `TOK-MISSING`) and the Participant answers 502, which is the zone check's answered
+request ([OSC](environments/osc.md)).
+The composed renders of both zones hold both directions (`deployment/helm/ztd/ci/composition/`: zone A's
+`ztd-edge` and zone B's zone gateway beside the earlier releases), and the checks above run on them. Hop
+6 of B → A is checked on zone A's entry side only: the composition renders no Participant for zone A.
+The kind proof runs A → B, then B → A (`scripts/verify-connector-channel/kind.sh`, `verify.sh --direction`).
+
 **L7 owner of the Connector paths** (extending [the paths outside the matrix](#l7-owner-of-the-paths-outside-the-matrix)):
 
 | Path | L7 owner | Why |
@@ -622,8 +650,8 @@ on two kind zones is `scripts/verify-connector-channel/` (its README; record
 | caller → zone gateway | `sidecar` | mesh traffic under STRICT mTLS; the gateway's sidecar decides on the caller's identity (`ztd-connector-gateway-callers`); the gateway's Envoy routes every path to the peer and decides nothing |
 | zone gateway → peer entry | `none` | TLS out of the cluster; no proxy of this zone decides on it, Cilium holds it at L3/L4 |
 | outside → zone entry | `none` | mutual TLS is off on the entry's port; its sidecar admits the port, and the entry's Envoy routes every path to its upstream |
-| zone gateway → attested egress (channel mode) | `sidecar` | mesh traffic under STRICT mTLS; the attested egress's sidecar decides on the gateway's identity (`ztd-atls-gateway-callers`); the port is TCP, so it routes nothing by HTTP |
-| attested ingress → zone entry (behind the channel) | `sidecar` | mesh traffic under STRICT mTLS; the entry's sidecar admits the attested ingress's identity (`ztd-edge-channel`); the port carries TLS, so no HTTP field applies |
+| zone gateway → attested egress (channel mode, either direction) | `sidecar` | mesh traffic under STRICT mTLS; the attested egress's sidecar decides on the gateway's identity (`ztd-atls-gateway-callers`); the port is TCP, so it routes nothing by HTTP |
+| attested ingress → zone entry (behind the channel, either direction) | `sidecar` | mesh traffic under STRICT mTLS; the entry's sidecar admits the attested ingress's identity (`ztd-edge-channel`); the port carries TLS, so no HTTP field applies |
 | entry → Participant backend, backend → guard, guard → resource | `sidecar` | the destination's sidecar decides (the rules above); the guard's `ext_authz` decision is the policy decision of the protected call (IF-05), not a second mesh decision |
 
 Each of the chart's policies covers one hop and carries the hop (`ztd.facis.io/connector-hop`) and its
