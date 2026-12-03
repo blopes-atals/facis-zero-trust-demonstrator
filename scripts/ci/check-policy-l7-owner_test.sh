@@ -202,10 +202,14 @@ done
 ca=$work/composition-a/mesh cb=$work/composition-b/mesh
 expect "the composed render of zone A passes" 0 \
   'composed: .*ztd-connector-gateway NetworkPolicy ztd-data/ztd-connector-gateway-channel \(gateway-to-channel\): sidecar' \
-  --manifest composed "$ca/ztd-atls-gateway.yaml" "$ca/ztd-connector-gateway.yaml"
+  --manifest composed "$ca/ztd-atls-gateway.yaml" "$ca/ztd-connector-gateway.yaml" "$ca/ztd-edge.yaml"
+grep -q 'composed: ztd-edge NetworkPolicy ztd-data/ztd-edge-entry (channel-to-entry): sidecar' "$work/log" \
+  || fail "the composed render of zone A lists its entry behind the channel (B -> A)" "not listed"
 expect "the composed render of zone B passes" 0 \
   'composed: .*ztd-edge NetworkPolicy ztd-m3-b/ztd-edge-entry \(channel-to-entry\): sidecar' \
-  --manifest composed "$cb/ztd-atls-gateway.yaml" "$cb/ztd-edge.yaml"
+  --manifest composed "$cb/ztd-atls-gateway.yaml" "$cb/ztd-edge.yaml" "$cb/ztd-connector-gateway.yaml"
+grep -q 'composed: ztd-connector-gateway NetworkPolicy ztd-m3-b/ztd-connector-gateway-channel (gateway-to-channel): sidecar' "$work/log" \
+  || fail "the composed render of zone B lists its channel gateway (B -> A)" "not listed"
 mkdir -p "$work/two-owners" "$work/out-of-mesh" "$work/http-upstream" "$work/entry-out"
 plant "$ca/ztd-atls-gateway.yaml" "$work/two-owners/ztd-atls-gateway.yaml" '
 for d in named("NetworkPolicy", "ztd-atls-gateway-callers"):
@@ -239,6 +243,23 @@ for d in named("Service", "ztd-edge"):
 expect "an attested ingress whose TLS upstream is an HTTP port of the mesh fails" 1 \
   "ztd-atls-gateway-upstream: the upstream Service ztd-m3-b/ztd-edge port 8443 is named 'http', not a tls port of the mesh" \
   --manifest composed "$cb/ztd-atls-gateway.yaml" "$work/http-upstream/ztd-edge.yaml"
+# The same two faults in the reverse direction (B -> A): an HTTP port on zone A's entry, and a second
+# owner on zone B's attested egress callers' path.
+mkdir -p "$work/http-upstream-a" "$work/two-owners-b"
+plant "$ca/ztd-edge.yaml" "$work/http-upstream-a/ztd-edge.yaml" '
+for d in named("Service", "ztd-edge"):
+    d["spec"]["ports"][0]["name"] = "http"
+    planted = True'
+expect "zone A's attested ingress whose TLS upstream is an HTTP port of the mesh fails" 1 \
+  "ztd-atls-gateway-upstream: the upstream Service ztd-data/ztd-edge port 8443 is named 'http', not a tls port of the mesh" \
+  --manifest composed "$ca/ztd-atls-gateway.yaml" "$work/http-upstream-a/ztd-edge.yaml"
+plant "$cb/ztd-atls-gateway.yaml" "$work/two-owners-b/ztd-atls-gateway.yaml" '
+for d in named("NetworkPolicy", "ztd-atls-gateway-callers"):
+    d["metadata"]["annotations"].update({"ztd.facis.io/connector-hop": "outside-to-entry", "ztd.facis.io/l7-owner": "none"})
+    planted = True'
+expect "zone B's attested egress naming another owner than its Envoy for the same path fails, naming both" 1 \
+  "the path ztd-m3-b .*ztd-connector-gateway.* -> .*'egress'.* port 8080 has more than one L7 owner: ztd-atls-gateway NetworkPolicy ztd-m3-b/ztd-atls-gateway-callers says 'none', ztd-connector-gateway NetworkPolicy ztd-m3-b/ztd-connector-gateway-channel says 'sidecar'" \
+  --manifest composed "$work/two-owners-b/ztd-atls-gateway.yaml" "$cb/ztd-connector-gateway.yaml"
 
 # 5c. The channel's two composed hops: the entry's -channel principal must be the attested ingress pods'
 # account in the zone's trust domain, and the Envoy channel gateway an attested egress caller on its port,

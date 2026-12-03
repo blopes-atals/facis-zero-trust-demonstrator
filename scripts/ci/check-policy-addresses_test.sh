@@ -4,8 +4,9 @@
 # the umbrella, an ipBlock to the API server's address) is reported, naming the zone file and the
 # policy; an address with a port, an IPv6 address starting with "::" and Istio's negated block keys
 # (notIpBlocks, notRemoteIpBlocks) fail, while host names and SPIFFE principals pass; the committed
-# zone files pass; the attested egress's role-scoped lane out is declared; a connector-gateway render in a
-# channel mode excuses no address. Every input is written to a temporary directory.
+# zone files pass, and in the composition of both directions only the attested gateway's edge lanes (each
+# zone's -entry and -peer) name an address; the attested egress's role-scoped lane out is declared, and one
+# selected by account alone fails; a connector-gateway render in a channel mode excuses no address. Every input is written to a temporary directory.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
@@ -224,6 +225,19 @@ expect "a public entry in a behind-channel render fails, even as a gateway rende
 
 # 5. The committed zone files, the CI zone file and the component charts.
 expect "every committed zone file and component chart passes" 0 'no policy of any zone or component chart names an undeclared address'
+# Both directions of the composition: the attested gateway's two edge lanes in each zone (zone A's
+# entry and zone B's lane out serve B -> A), and nothing else of the composition names an address.
+for edge_line in \
+  'composition/zone-a.yaml: ztd-atls-gateway NetworkPolicy ztd-data/ztd-atls-gateway-entry: declared Connector edge hop outside-to-entry' \
+  'composition/zone-a.yaml: ztd-atls-gateway CiliumNetworkPolicy ztd-data/ztd-atls-gateway-peer: declared Connector edge hop gateway-to-peer' \
+  'composition/zone-b.yaml: ztd-atls-gateway NetworkPolicy ztd-m3-b/ztd-atls-gateway-entry: declared Connector edge hop outside-to-entry' \
+  'composition/zone-b.yaml: ztd-atls-gateway CiliumNetworkPolicy ztd-m3-b/ztd-atls-gateway-peer: declared Connector edge hop gateway-to-peer'; do
+  if grep -qF "EDGE deployment/helm/ztd/ci/$edge_line" "$work/log"; then echo "ok    the composed render declares: ${edge_line%%:*} ${edge_line#*NetworkPolicy }"
+  else fail "the composed render declares: $edge_line" "not in the output"; fi
+done
+n_edge=$(grep -c '^EDGE deployment/helm/ztd/ci/composition/' "$work/log" || true)
+if [ "$n_edge" = 4 ]; then echo "ok    the composition's only addresses are its four edge lanes"
+else fail "the composition's only addresses are its four edge lanes" "$n_edge EDGE lines"; fi
 
 if [ "$failures" -ne 0 ]; then
   echo "$failures case(s) failed"

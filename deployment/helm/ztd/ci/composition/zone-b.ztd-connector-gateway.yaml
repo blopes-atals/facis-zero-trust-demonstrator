@@ -1,0 +1,19 @@
+# The composition's zone B, direction B -> A: the Connector's zone gateway (deployment/helm/connector-gateway)
+# in its channel mode, installed in atlsGateway.namespace of zone-b.yaml beside the attested egress. No
+# client certificate: zone A's entry runs without the TRAIN allow list. Render-only.
+trustDomain: kind.facis-ztd.local
+egress:
+  enabled: true
+  callers:
+    - { serviceAccount: ztd-backend, podSelector: { app.kubernetes.io/name: ztd-backend } }
+  channel:
+    enabled: true
+    maxConnections: 60
+    dns: {ports: [53]}
+  peer:
+    name: zone-a
+    serverName: ztd-edge.ztd-data.svc.cluster.local
+    caCert: |
+      -----BEGIN CERTIFICATE-----
+      MIIBfake
+      -----END CERTIFICATE-----

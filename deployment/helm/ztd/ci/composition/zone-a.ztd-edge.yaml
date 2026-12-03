@@ -1,0 +1,13 @@
+# The composition's zone A, direction B -> A: the zone's entry (deployment/helm/connector-gateway, ingress
+# role) behind the attested channel, installed in atlsGateway.namespace of zone-a.yaml beside the attested
+# ingress. Without the TRAIN allow list: B -> A has no data-plane lane to a trust list (a declared
+# departure, docs/specifications.md). Render-only.
+name: ztd-edge
+trustDomain: kind.facis-ztd.local
+ingress:
+  enabled: true
+  tlsSecret: ztd-edge-tls
+  service: {type: ClusterIP}
+  upstream: {name: ztd-participant, port: 8080}
+  behindChannel: {enabled: true, serviceAccount: atls-gateway-ingress}
+  peerAllowList: {enabled: false}
