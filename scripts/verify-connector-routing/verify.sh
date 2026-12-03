@@ -23,7 +23,7 @@
 #            ENTRY_NAME; behind the attested channel, ztd-atls-gateway-ingress). entry: every route of
 #            the entry goes to one upstream cluster, and everything exposed outside the cluster (every
 #            port of a LoadBalancer or NodePort Service, every port of a Service with externalIPs, every
-#            port of a pod with hostNetwork or a hostPort outside kube-system) is the entry Service's or
+#            port of a pod with hostNetwork or a hostPort in the entry's or the caller's namespace) is the entry Service's or
 #            one of DECLARED_FILE, compared as (namespace/name, port, protocol) tuples in both directions;
 #            every declared entry is held to every scope assertion of the file, sent from the proof host
 #            (outside the cluster) to the Service's load-balancer address. DIRECT_TARGETS and
@@ -316,11 +316,13 @@ for cl in c["static_resources"]["clusters"]:
   # Every (namespace/name, port, protocol) exposed outside the cluster must be the entry Service's or
   # declared: an extra port on a declared Service fails as an undeclared entry would. Exposed: every port of
   # a LoadBalancer or NodePort Service, every port of a Service with externalIPs, and every port of a pod on
-  # the host's network or with a hostPort, outside kube-system (the platform's own).
+  # the host's network or with a hostPort in the route's namespaces (the entry's and the caller's; the node
+  # agents of other namespaces, the node collector and SPIRE's agent, run on the host's network by design),
+  # named by the pod's app.kubernetes.io/name.
   exposed=$( { k get svc -A -o json | jq -r '.items[] | select(.spec.type == "LoadBalancer" or .spec.type == "NodePort" or ((.spec.externalIPs // []) | length > 0))
       | "\(.metadata.namespace)/\(.metadata.name)" as $s | .spec.ports[] | "\($s):\(.port)/\(.protocol)"'
-    k get pod -A -o json | jq -r '.items[] | select(.metadata.namespace != "kube-system")
-      | .spec.hostNetwork as $h | "\(.metadata.namespace)/pod/\(.metadata.ownerReferences[0].name // .metadata.name)" as $s
+    k get pod -A -o json | jq -r --arg e "$ENTRY_NAMESPACE" --arg n "$NS" '.items[] | select(.metadata.namespace == $e or .metadata.namespace == $n)
+      | .spec.hostNetwork as $h | "\(.metadata.namespace)/pod/\(.metadata.labels["app.kubernetes.io/name"] // .metadata.name)" as $s
       | .spec.containers[] | (.ports // [])[] | select($h == true or .hostPort != null)
       | "\($s):\(.hostPort // .containerPort)/\(.protocol // "TCP")"'; } | sort -u)
   declared=$( { for t in ${ENTRY_PORTS:-443/TCP}; do echo "$ENTRY_NAMESPACE/${ENTRY_SERVICE:-$ENTRY_NAME}:$t"; done
