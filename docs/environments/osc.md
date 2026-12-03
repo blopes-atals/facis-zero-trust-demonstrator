@@ -449,9 +449,10 @@ journey, and confirm the second one aborts the handshake before any application 
 
 The composition of the Connector's zone gateway with the attested-channel gateway
 ([Through the attested channel](../architecture.md#through-the-attested-channel)) is rendered by the
-charts and proven on two kind zones (`scripts/verify-connector-channel/`, record
-[connector-channel-kind-2026-11-30](../evidences/connector-channel-kind-2026-11-30/README.md)), not yet installed here. The zone files hold the attested gateway's block
-with `install: false` and its namespace: zone A `ztd-data`, beside the zone gateway; zone B `ztd-m3-b`,
+charts and proven on two kind zones, in both directions (`scripts/verify-connector-channel/`, record
+[connector-channel-kind-2026-11-30](../evidences/connector-channel-kind-2026-11-30/README.md) for A → B), not yet installed here; B → A is
+[below](#b-a-on-the-zones). The zone files hold the attested gateway's block
+with `install: false`, its image and the values of its roles, and its namespace: zone A `ztd-data`, beside the zone gateway; zone B `ztd-m3-b`,
 beside its entry `ztd-edge`. At the rollout these values move, each given at install and never
 committed:
 
@@ -493,8 +494,9 @@ The order, agreed with the attested gateway's owner:
    with `upstream_unavailable` instead, which is not zone B's case. This was observed on kind with the mesh
    (an upstream Service shaped as zone B's direct `ztd-edge`: an empty answer after 10.0 s, twice; 200
    again once the Service was restored), not yet on the zones. Repeat until every ingress pod has its
-   record, check that a connection from outside `ingress.sourceRanges` is refused at the balancer, and
-   measure the handshake time on the zones.
+   record, check that a connection from outside `ingress.sourceRanges` gets no answer (it times out: the
+   balancer and the node drop it, and no ingress pod records it), and measure the handshake time on the
+   zones.
 5. The cutover, in an agreed window: zone B moves `ztd-edge` to `ingress.behindChannel` (`ClusterIP`, its
    old address released), and zone A switches the zone gateway to its channel mode
    (`egress.channel.enabled`, `egress.peer.serverName` set), one right after the other.
@@ -515,6 +517,72 @@ certificate's next reissue. Steps 1 to 4 leave the direct path as it is.
 A transition mode, in which the entry keeps its public address and also admits the attested ingress on
 8443 so that the direct path stays during the proof, was considered and set aside: it needs a new mode of
 the `connector-gateway` chart and its own proof.
+
+### B → A on the zones
+
+The second direction ([Through the attested channel](../architecture.md#through-the-attested-channel),
+B → A) adds to each zone the role of the attested gateway it does not run yet: zone A the ingress, in
+`ztd-data`, in front of its own entry `ztd-edge` behind the channel; zone B the egress, in `ztd-m3-b`,
+behind its own zone gateway `ztd-connector-gateway` in the channel mode. Each role runs under its own account
+(`atls-gateway-ingress`, `atls-gateway-egress`), so zone A's entry admits its attested ingress and not the
+egress pod of the same namespace. B → A runs without the TRAIN allow list
+([specifications](../specifications.md)), and is proven on kind first (`scripts/verify-connector-channel/`,
+`--direction b-a`). The values: the zone files' `atlsGateway` blocks
+(`deployment/helm/ztd/zones/zone-a.yaml`, `zone-b.yaml`), and one file per new release under the chart's
+`zones/` folder: `deployment/helm/connector-gateway/zones/zone-a.ztd-edge.yaml`,
+`deployment/helm/application-service/zones/zone-a.ztd-participant.yaml` and
+`deployment/helm/connector-gateway/zones/zone-b.ztd-connector-gateway.yaml`. Given at install and never
+committed: zone A's ingress address, each egress's `peer.address`, the digest of the Participant image, and
+zone A's entry certificate (`ztd-edge-tls`, the DNS name `ztd-edge.ztd-data.svc.cluster.local`, minted
+outside the repository) with its CA as `peer.caCert` of zone B's zone gateway.
+
+Every step runs with the operator's go-ahead, from the candidate commit that carries the per-role accounts
+(a zone installed from an older commit would render the shared account). Before the window: a read-only
+look at both zones (releases, `ztd-m3-b`'s policies, admission constraints, node taints, the Cilium
+configuration, each zone's gateway certificate) and a server-side dry run of every new zone B object, which
+`ztd-m3-b`'s admission must admit (signed images of the project's registry, names `ztd-…`).
+
+| Step | What | Passes when |
+|---|---|---|
+| S0 | cmcd on both zones, then the umbrella's lanes `atls-gateway-{ingress,egress}-to-{cmcd,tcr}` | cmcd ready; each lane present in both planes and pushed by the mesh (a wait and a check, not command order only: the gateway's startup check exits without its lane) |
+| S1-S2 | zone B's attested ingress, as for A → B (steps 1 and 2 above) | as above |
+| S3 | zone A's `ztd-atls-gateway`, both roles, a first install (if a zone fact is missing on the day: the egress only, and S3b adds the ingress later by an upgrade that touches `ingress.*` only, from the same commit) | Gate 1 |
+| S4 | the A → B channel (step 4 above) | as above |
+| S5 | (a) zone A's `ztd-edge` and `ztd-participant`; (b) zone B's egress role, with both callers at once | zone A's egress pods unchanged; the releases ready |
+| S6 | the B → A channel, from zone B's stand-in caller `ztd-backend` to its attested egress | for each zone A ingress pod, an `established` record whose binding matches one of zone B's egress, both `mutual_attestation`, TLS 1.3; then Gate 2 |
+| S7 | the A → B cutover (step 5 above) | step 6 above |
+| S8 | zone B's `ztd-connector-gateway`, after its attested egress, never before | the release ready |
+| S9 | A → B end to end; B → A from `ztd-backend` through every zone A node; A → B again | each B → A call answered **502** by `ztd-participant`, with zone A's guard recording the same request as `denied` / `TOK-MISSING` (zone A has no Connector, so the call carries no token); a 503 `TOKEN_SESSION_NOT_READY`, or no guard decision, fails it |
+
+**Gate 1** (after S3 or S3b): node taints read before; the pods and their logs watched during; after the
+ingress's startup check reports `ok: true`, the DaemonSet's ready count equals the node count, one ready pod
+on every node, the Service `Local`, its address pinned (below), `sourceRanges` exactly zone B's outbound
+address (`160.44.14.15/32`), the `-entry` lane's address block equal to those ranges, and the egress untouched.
+
+**Gate 2** (after S6): from a host outside both zones, connections to zone A's ingress time out (the node
+drops them: a dropped SYN is seen in Hubble or `cilium-dbg monitor`), and no ingress pod records `refused`
+for them. Nothing refuses them actively, so no answer is the pass.
+
+**The address.** Zone A has no reserved address, and a `LoadBalancer` address does not survive an
+uninstall on this cloud. The address the balancer assigns at S3 is written at once as
+`ingress.service.loadBalancerIP` of zone A and as zone B's `egress.peer.address`, each by an upgrade, and
+`status.loadBalancer.ingress` must equal it afterwards. From then on every step is an upgrade: the ingress
+Service is kept on uninstall (`helm.sh/resource-policy: keep`), and a role is rolled back by an upgrade that
+disables it, which leaves the Service and its address.
+
+**Stop rules.**
+
+1. Never uninstall `ztd-atls-gateway` or delete `ztd-atls-gateway-ingress` in zone A. If the first install
+   fails and Helm removes the release, the Service stays; the re-run must adopt it (the label
+   `app.kubernetes.io/managed-by: Helm` and the annotations `meta.helm.sh/release-name` and
+   `meta.helm.sh/release-namespace` on it, its address unchanged) rather than create a new one.
+2. A failed gate, a measurement that does not match, or a tainted node stops B → A on the zones before S5:
+   the chart refuses `Cluster` and has no tolerations, so there is no workaround in the window. A → B
+   continues alone, and kind stays B → A's proof.
+3. S8 never before zone B's attested egress (S5 b): the zone gateway in the channel mode has no other way
+   out.
+
+After S9 the stand-in `ztd-backend` is removed, in a window, unless it is kept for the next milestone.
 
 ## Teardown
 
