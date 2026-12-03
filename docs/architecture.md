@@ -601,7 +601,10 @@ account (`atls-gateway-egress`) and label, so the ingress pods, under their own 
 `scripts/ci/check-policy-l7-owner.sh` renders the releases of each zone together
 (`deployment/helm/ztd/ci/composition/`; zone B's includes the Participant from
 `deployment/helm/application-service`) and fails a path with two owners or a channel mode that
-renders a hop out of the mesh. Two rules are one path when namespace and port are equal and, at each
+renders a hop out of the mesh. It also fails an entry whose `-channel` principal is not the account of
+the attested ingress pods of its namespace (or lies outside the zone's trust domain), a zone gateway in
+channel mode that is not among the attested egress's callers or sends to another port, and a channel
+hop no second release opens. Two rules are one path when namespace and port are equal and, at each
 end, one plain label selector contains the other, as the Participant's `-entry` (name and instance) and
 `ztd-edge-upstream` (name) do; other selectors only when equal. Only the repository's chart carries
 hop 6 on the Participant's side: zone B's own Participant policies (`ztd-participant-identities` and

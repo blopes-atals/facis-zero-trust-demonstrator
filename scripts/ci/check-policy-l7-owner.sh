@@ -44,7 +44,14 @@
 #     one whose name, is tcp or tcp-… for tcp, tls, tls-…, https or https-… for tls (appProtocol decides
 #     over the name: tcp-x with appProtocol https is not a tcp port; UDP never). An upstream Service missing
 #     from a zone's composed render fails; missing from any other rendering (a gateway chart's own CI
-#     render, --manifest) it is reported as a SKIP line, not checked, and does not fail.
+#     render, --manifest) it is reported as a SKIP line, not checked, and does not fail;
+#   - in a rendering that holds the attested gateway's release (ztd-atls-gateway): an entry behind the
+#     channel whose channel-to-entry principal is not the account of the attested ingress pods of its
+#     namespace (Deployment or DaemonSet; none at all fails too) or, in a zone's composed render, not in
+#     the zone's trust domain (zone.trustDomain; ZONE_TRUST_DOMAIN with --composition, else a SKIP line);
+#     a channel gateway (a release rendering gateway-to-channel) whose account is not among the attested
+#     egress's callers of its namespace, or whose port differs from theirs; and a gateway-to-channel or
+#     channel-to-entry rule that no second release opens from the other side.
 # Each finding names the zone file, the release, the policy's kind, namespace and name, and what it found.
 # On success it lists every rendered allow-matrix policy with its owner. SKIP lines name what was not
 # checked; they are printed whatever the result.
@@ -289,6 +296,120 @@ for release, name, kind, ns, a, spec in routes:
                         print(f"FAIL {label}: {release} {name}: the upstream Service {ns}/{upstream} port {sp.get('port')} "
                               f"is named {pname!r}{noted}, not a {want} port of the mesh")
                         bad += 1
+# The attested channel's two composed hops (design of the per-role accounts), checked only when the
+# rendering holds the attested gateway's release (ztd-atls-gateway):
+#  (a) an entry behind the channel admits, in its channel-to-entry AuthorizationPolicy, exactly the account
+#      of the attested ingress pods of its namespace (a Deployment's or a DaemonSet's pod template), in the
+#      zone's trust domain (ZONE_TRUST_DOMAIN, when given); no ingress workload there fails;
+#  (b) a release that renders gateway-to-channel runs under an account the attested egress of its
+#      namespace admits (its caller-to-gateway AuthorizationPolicy of an attested-egress route), on that
+#      policy's port;
+#  (c) every gateway-to-channel and channel-to-entry rule (NetworkPolicy, by bare podSelector) is opened
+#      from the other side by a second release: a path of the same namespace and port whose ends contain
+#      each other, as in the one-owner check above.
+if "ztd-atls-gateway" in {r for r in (f.rsplit("/", 1)[-1].removesuffix(".yaml") for f in files)}:
+    import os
+    zone_td = os.environ.get("ZONE_TRUST_DOMAIN", "")
+    workloads = []   # (release, namespace, pod labels, account)
+    for f in files:
+        release = f.rsplit("/", 1)[-1].removesuffix(".yaml")
+        try:
+            docs = list(yaml.safe_load_all(open(f)))
+        except (OSError, yaml.YAMLError):
+            continue
+        for d in docs:
+            if isinstance(d, dict) and d.get("kind") in ("Deployment", "DaemonSet", "StatefulSet"):
+                tpl = ((d.get("spec") or {}).get("template") or {})
+                workloads.append((release, (d.get("metadata") or {}).get("namespace"),
+                                  (tpl.get("metadata") or {}).get("labels") or {},
+                                  (tpl.get("spec") or {}).get("serviceAccountName") or "default"))
+    def principals(spec):
+        return [str(p) for r in spec.get("rules") or [] for fr in (r or {}).get("from") or []
+                for p in ((fr or {}).get("source") or {}).get("principals") or []]
+    def policy_ports(spec):
+        return {str(p) for r in spec.get("rules") or [] for t in (r or {}).get("to") or []
+                for p in ((t or {}).get("operation") or {}).get("ports") or []}
+    def selects(sel, labels):
+        ml = (sel or {}).get("matchLabels") or {}
+        return bool(ml) and all(labels.get(k) == v for k, v in ml.items())
+    attested_in = lambda l: l.get("app.kubernetes.io/name") == "atls-gateway" and l.get("app.kubernetes.io/component") == "ingress"
+    # (a) the entry's principal is the attested ingress pods' account
+    for release, name, kind, ns, a, spec in routes:
+        if kind != "AuthorizationPolicy" or a.get("ztd.facis.io/connector-hop") != "channel-to-entry":
+            continue
+        accounts = sorted({sa for _, wns, labels, sa in workloads if wns == ns and attested_in(labels)})
+        if not accounts:
+            print(f"FAIL {label}: {release} {name}: an entry behind the channel, but no attested ingress workload "
+                  f"(app.kubernetes.io/name atls-gateway, component ingress) runs in {ns}")
+            bad += 1
+            continue
+        got = principals(spec)
+        if not got:
+            print(f"FAIL {label}: {release} {name}: an entry behind the channel that admits no principal")
+            bad += 1
+        for p in got:
+            td, _, rest = p.partition("/ns/")
+            pns, _, sa = rest.partition("/sa/")
+            if pns != ns or sa not in accounts:
+                print(f"FAIL {label}: {release} {name}: the entry admits {p}, but the attested ingress pods of {ns} "
+                      f"run as {', '.join(accounts)} (the entry's account is {sa or 'unnamed'})")
+                bad += 1
+            elif zone_td and td != zone_td:
+                print(f"FAIL {label}: {release} {name}: the entry admits {p}, outside the zone's trust domain {zone_td}")
+                bad += 1
+            elif not zone_td:
+                print(f"SKIP {label}: {release} {name}: no zone trust domain given, the principal's trust domain {td} is not checked")
+    # (b) every Envoy channel gateway is a caller of the attested egress, on its port
+    callers = {}   # namespace -> (principals, ports) of the attested egress
+    for release, name, kind, ns, a, spec in routes:
+        if (kind == "AuthorizationPolicy" and a.get("ztd.facis.io/connector-hop") == "caller-to-gateway"
+                and str(a.get("ztd.facis.io/connector-route", "")).startswith("attested-egress:")):
+            ps, pp = callers.setdefault(ns, (set(), set()))
+            ps.update(principals(spec)); pp.update(policy_ports(spec))
+    for release, name, kind, ns, a, spec in routes:
+        if kind != "NetworkPolicy" or a.get("ztd.facis.io/connector-hop") != "gateway-to-channel":
+            continue
+        accounts = sorted({sa for r, wns, labels, sa in workloads if r == release and wns == ns and selects(spec.get("podSelector"), labels)})
+        ports = {str((p or {}).get("port")) for rule in spec.get("egress") or [] for p in (rule or {}).get("ports") or []}
+        if ns not in callers:
+            print(f"FAIL {label}: {release} {name}: a channel gateway, but no attested egress admits callers in {ns}")
+            bad += 1
+            continue
+        admitted, eports = callers[ns]
+        if not accounts:
+            print(f"FAIL {label}: {release} {name}: a channel gateway whose pods are not in the rendering, its account cannot be checked")
+            bad += 1
+        for sa in accounts:
+            if not any(p.endswith(f"/ns/{ns}/sa/{sa}") for p in admitted):
+                print(f"FAIL {label}: {release} {name}: the channel gateway runs as {sa}, not among the attested egress's callers "
+                      f"({', '.join(sorted(admitted)) or 'none'})")
+                bad += 1
+        if not ports or not ports <= eports:
+            print(f"FAIL {label}: {release} {name}: the channel gateway sends to port {', '.join(sorted(ports)) or 'none'}, "
+                  f"the attested egress admits its callers on {', '.join(sorted(eports)) or 'none'}")
+            bad += 1
+    # (c) both sides open each channel rule
+    for release, name, kind, ns, a, spec in routes:
+        hop = a.get("ztd.facis.io/connector-hop")
+        if kind != "NetworkPolicy" or hop not in ("gateway-to-channel", "channel-to-entry"):
+            continue
+        own = end(spec.get("podSelector"))
+        for direction, peers in (("ingress", "from"), ("egress", "to")):
+            for rule in spec.get(direction) or []:
+                for peer in (rule or {}).get(peers) or []:
+                    if not isinstance(peer, dict) or set(peer) != {"podSelector"}:
+                        continue
+                    other = end(peer["podSelector"])
+                    src, dst = (other, own) if direction == "ingress" else (own, other)
+                    for port in (rule or {}).get("ports") or []:
+                        pt = str((port or {}).get("port"))
+                        opened = [who for (kns, ksrc, kdst, kport), owners in paths.items()
+                                  if (kns, kport) == (ns, pt) and contains(ksrc, src) and contains(kdst, dst)
+                                  for _, who in owners if not who.startswith(f"{release} ")]
+                        if not opened:
+                            print(f"FAIL {label}: {release} {name}: the {hop} path {ns} {show(src)} -> {show(dst)} port {pt} "
+                                  "is opened by no second release (the other side admits nothing there)")
+                            bad += 1
 print(f"{cilium} Cilium objects, {matrix} allow-matrix policies")
 sys.exit(1 if bad else 0)
 PY
@@ -340,7 +461,9 @@ for zone in ${compositions[@]+"${compositions[@]}"}; do
     echo "FAIL $label: $render_error"
     failures=$((failures + 1)); continue
   fi
-  report "$label" composition " (composition, rendered by $render_releases)" "${render_files[@]}" || failures=$((failures + 1))
+  ZONE_TRUST_DOMAIN=$(python3 -c 'import sys,yaml
+print(((yaml.safe_load(open(sys.argv[1])) or {}).get("zone") or {}).get("trustDomain") or "")' "$work/$(printf '%s' "$label" | tr '/' '_')/zone.yaml") \
+    report "$label" composition " (composition, rendered by $render_releases)" "${render_files[@]}" || failures=$((failures + 1))
 done
 # The two gateway charts, one rendering per role (their CI values and each variant layered on them):
 # the Connector's zone gateway and the attested-channel gateway annotate their hops the same way; and

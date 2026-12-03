@@ -6,7 +6,9 @@
 # and its kind, at both layers (a NetworkPolicy of the umbrella and an AuthorizationPolicy of
 # zone-policy); a dns rule passes; the channel modes' hops pass with their owner; the composed render of
 # each zone passes, and fails with two owners on one path, with a hop out of the mesh in a channel mode,
-# or with an HTTP upstream port behind a TLS upstream; both sides of the entry hop are one path in zone B,
+# or with an HTTP upstream port behind a TLS upstream; the channel's composed hops fail with an entry
+# admitting the shared account, a foreign trust domain or no ingress workload, and with an Envoy channel
+# gateway on another port or not among the attested egress's callers (5c); both sides of the entry hop are one path in zone B,
 # and rules are matched as one path by selector containment, pairwise, never chained (5d, 5e); the
 # attested ingress's upstream Service fails on a port or target that differs, a named target, other pods,
 # or, in a composed render, its absence, and is a SKIP line elsewhere, and a port whose appProtocol (read
@@ -237,6 +239,47 @@ for d in named("Service", "ztd-edge"):
 expect "an attested ingress whose TLS upstream is an HTTP port of the mesh fails" 1 \
   "ztd-atls-gateway-upstream: the upstream Service ztd-m3-b/ztd-edge port 8443 is named 'http', not a tls port of the mesh" \
   --manifest composed "$cb/ztd-atls-gateway.yaml" "$work/http-upstream/ztd-edge.yaml"
+
+# 5c. The channel's two composed hops: the entry's -channel principal must be the attested ingress pods'
+# account in the zone's trust domain, and the Envoy channel gateway an attested egress caller on its port,
+# each rule opened by a second release. The shared account of old, a foreign trust domain, a missing
+# ingress workload and the Envoy on another port each fail, naming what differs.
+mkdir -p "$work/old-account" "$work/no-ingress" "$work/channel-port"
+plant "$cb/ztd-edge.yaml" "$work/old-account/ztd-edge.yaml" '
+for d in named("AuthorizationPolicy", "ztd-edge-channel"):
+    d["spec"]["rules"][0]["from"][0]["source"]["principals"] = ["kind.facis-ztd.local/ns/ztd-m3-b/sa/atls-gateway"]
+    planted = True'
+expect "an entry admitting the shared account fails, naming the entry and both accounts" 1 \
+  'FAIL composed: ztd-edge AuthorizationPolicy ztd-m3-b/ztd-edge-channel: the entry admits kind.facis-ztd.local/ns/ztd-m3-b/sa/atls-gateway, but the attested ingress pods of ztd-m3-b run as atls-gateway-ingress \(the entry.s account is atls-gateway\)' \
+  --composition composed "$cb/ztd-atls-gateway.yaml" "$work/old-account/ztd-edge.yaml"
+ZONE_TRUST_DOMAIN=zone-b.example expect "an entry principal outside the zone's trust domain fails" 1 \
+  'FAIL composed: ztd-edge AuthorizationPolicy ztd-m3-b/ztd-edge-channel: the entry admits kind.facis-ztd.local/ns/ztd-m3-b/sa/atls-gateway-ingress, outside the zone.s trust domain zone-b.example' \
+  --composition composed "$cb/ztd-atls-gateway.yaml" "$cb/ztd-edge.yaml"
+ZONE_TRUST_DOMAIN=kind.facis-ztd.local expect "the entry's principal in the zone's trust domain passes" 0 \
+  'composed: ztd-edge AuthorizationPolicy ztd-m3-b/ztd-edge-channel \(channel-to-entry\): sidecar' \
+  --composition composed "$cb/ztd-atls-gateway.yaml" "$cb/ztd-edge.yaml"
+plant "$cb/ztd-atls-gateway.yaml" "$work/no-ingress/ztd-atls-gateway.yaml" '
+docs[:] = [d for d in docs if d.get("kind") not in ("Deployment", "DaemonSet")]
+planted = True'
+expect "an entry behind the channel without an attested ingress workload fails" 1 \
+  'FAIL composed: ztd-edge AuthorizationPolicy ztd-m3-b/ztd-edge-channel: an entry behind the channel, but no attested ingress workload' \
+  --composition composed "$work/no-ingress/ztd-atls-gateway.yaml" "$cb/ztd-edge.yaml"
+helm template ztd-connector-gateway "$root/deployment/helm/connector-gateway" -n ztd-data \
+  -f "$root/deployment/helm/ztd/ci/composition/zone-a.ztd-connector-gateway.yaml" --set egress.channel.port=8081 \
+  >"$work/channel-port/ztd-connector-gateway.yaml"
+expect "an Envoy channel gateway on another port than the attested egress fails, naming the gateway" 1 \
+  'FAIL composed: ztd-connector-gateway NetworkPolicy ztd-data/ztd-connector-gateway-channel: the channel gateway sends to port 8081, the attested egress admits its callers on 8080' \
+  --composition composed "$ca/ztd-atls-gateway.yaml" "$work/channel-port/ztd-connector-gateway.yaml"
+grep -q 'ztd-connector-gateway-channel: the gateway-to-channel path .* port 8081 is opened by no second release' "$work/log" \
+  || fail "the Envoy's lane on port 8081 is opened by no second release" "not reported"
+plant "$ca/ztd-atls-gateway.yaml" "$work/channel-port/callers.yaml" '
+for d in named("AuthorizationPolicy", "ztd-atls-gateway-callers"):
+    d["spec"]["rules"][0]["from"][0]["source"]["principals"] = ["kind.facis-ztd.local/ns/ztd-data/sa/ztd-backend"]
+    planted = True'
+mkdir -p "$work/channel-callers"; cp "$work/channel-port/callers.yaml" "$work/channel-callers/ztd-atls-gateway.yaml"
+expect "an Envoy channel gateway that is not an attested egress caller fails, naming the gateway" 1 \
+  'FAIL composed: ztd-connector-gateway NetworkPolicy ztd-data/ztd-connector-gateway-channel: the channel gateway runs as ztd-connector-gateway, not among the attested egress.s callers' \
+  --composition composed "$work/channel-callers/ztd-atls-gateway.yaml" "$ca/ztd-connector-gateway.yaml"
 
 # 5d. Both sides of the entry hop (ztd-edge -> Participant 8080 in ztd-m3-b): the composed render of zone
 # B passes with ztd-edge-upstream and the Participant's -entry, both owned by the sidecar; a Participant
