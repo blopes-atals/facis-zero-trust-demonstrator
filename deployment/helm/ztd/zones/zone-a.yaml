@@ -194,6 +194,40 @@ tenants:
 # gateway's release takes egress.channel.enabled and egress.peer.serverName instead, only at the cutover,
 # right after zone B's ztd-edge moves behind the channel, never before (a direct ztd-edge cannot be reached
 # through the channel).
+#
+# B -> A (docs/environments/osc.md, "B -> A on the zones"): zone A also accepts zone B's channel, the same
+# release with its ingress role, whose upstream is zone A's entry ztd-edge behind the channel
+# (deployment/helm/connector-gateway/zones/zone-a.ztd-edge.yaml). Its Service keeps
+# externalTrafficPolicy Local with one ingress pod on every node (perNode), and admits zone B's outbound
+# address only. Given at install, never committed: the gateway's material (tlsSecret, trustCaCert,
+# attestation.metadataCaCert), egress.peer.address (zone B's attested ingress) and
+# ingress.service.loadBalancerIP, the address the balancer assigns at the role's first install, pinned
+# then by an upgrade (an uninstall would lose it: every later step is an upgrade).
 atlsGateway:
   install: false
   namespace: ztd-data
+  values:
+    image: {repository: ghcr.io/fune5tiatlas/facis-zero-trust-demonstrator/atls-gateway, digest: "sha256:a23205b9d5d35bce0e1eba09bc4d63f740836186a52c620592e460da43b280bd"}
+    # A -> B: the egress, admitting the zone gateway in its channel mode.
+    egress:
+      enabled: true
+      callers:
+        - {serviceAccount: ztd-connector-gateway, podSelector: {app.kubernetes.io/name: ztd-connector-gateway}}
+      peer: {name: zone-b, port: 443, identity: spiffe://zone-b/gateway}
+    # B -> A: the ingress, in front of zone A's entry.
+    ingress:
+      enabled: true
+      perNode: true
+      peerIdentity: spiffe://zone-b/gateway
+      upstream: {name: ztd-edge, port: 8443, protocol: tls}
+      service: {type: LoadBalancer, port: 443, externalTrafficPolicy: Local}
+      sourceRanges: [160.44.14.15/32]
+
+# The zone's attester (docs/attestation-provisioning.md), in the management plane, installed before the
+# gateway above (its startup check asks cmcd for the zone's evidence). The signed candidate build of
+# 2026-12-02, by digest.
+cmcd:
+  install: false
+  namespace: ztd-mgmt
+  values:
+    image: {repository: ghcr.io/fune5tiatlas/facis-zero-trust-demonstrator/cmcd, digest: "sha256:0139c2bc017f00952e6abd1fd1ab68434478f6f72384fbd2163b68705851f830"}

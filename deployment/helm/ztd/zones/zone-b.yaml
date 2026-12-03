@@ -150,6 +150,29 @@ telemetryExport:
 # zone A's zone gateway with egress.peer.address the new address (with peer.serverName unset, its direct mode
 # checks that address as the certificate's IP name). After a successful cutover the old IP name is dropped at
 # the certificate's next reissue.
+#
+# B -> A (docs/environments/osc.md, "B -> A on the zones"): zone B also originates a channel to zone A, the
+# same release with its egress role, admitting the zone gateway in its channel mode
+# (deployment/helm/connector-gateway/zones/zone-b.ztd-connector-gateway.yaml) and the stand-in caller
+# ztd-backend. Given at install, never committed: the gateway's material (tlsSecret, trustCaCert,
+# attestation.metadataCaCert) and egress.peer.address, zone A's attested ingress address.
 atlsGateway:
   install: false
   namespace: ztd-m3-b
+  values:
+    image: {repository: ghcr.io/fune5tiatlas/facis-zero-trust-demonstrator/atls-gateway, digest: "sha256:a23205b9d5d35bce0e1eba09bc4d63f740836186a52c620592e460da43b280bd"}
+    egress:
+      enabled: true
+      callers:
+        - {serviceAccount: ztd-connector-gateway, podSelector: {app.kubernetes.io/name: ztd-connector-gateway}}
+        - {serviceAccount: ztd-backend, podSelector: {app.kubernetes.io/name: ztd-backend}}
+      peer: {name: zone-a, port: 443, identity: spiffe://zone-a/gateway}
+
+# The zone's attester (docs/attestation-provisioning.md), in the management plane, installed before the
+# gateway above (its startup check asks cmcd for the zone's evidence). The signed candidate build of
+# 2026-12-02, by digest.
+cmcd:
+  install: false
+  namespace: ztd-mgmt
+  values:
+    image: {repository: ghcr.io/fune5tiatlas/facis-zero-trust-demonstrator/cmcd, digest: "sha256:0139c2bc017f00952e6abd1fd1ab68434478f6f72384fbd2163b68705851f830"}
