@@ -3,8 +3,8 @@
 scripts/ci/check-policy-l7-owner.sh: caller-to-gateway and entry-to-upstream sidecar, gateway-to-peer
 and outside-to-entry none. The two hops that leave the mesh name an address and are the ones
 scripts/ci/check-policy-addresses.sh declares as edge hops; everything inside the mesh is by selector
-(ZT-25). The lanes to the zone's cmcd and to the TCR are the umbrella's (atls-gateway-to-cmcd,
-atls-gateway-to-tcr), not this chart's. */ -}}
+(ZT-25). The lanes to the zone's cmcd and to the TCR are the umbrella's, one per role
+(atls-gateway-{ingress,egress}-to-{cmcd,tcr}), not this chart's. */ -}}
 {{- $v := .Values }}
 {{- $ingressSel := dict "app.kubernetes.io/name" "atls-gateway" "app.kubernetes.io/component" "ingress" }}
 {{- $egressSel := dict "app.kubernetes.io/name" "atls-gateway" "app.kubernetes.io/component" "egress" }}
@@ -101,10 +101,10 @@ spec:
         {{- end }}
       ports: [{protocol: TCP, port: {{ $e.port }}}]
 ---
-# The lane out of the cluster is bound to the gateway's service account, not to a label any pod of
-# the namespace can carry, and to the egress role: the ingress pods share the account and get no lane
-# out. The peer ingress has no identity in this mesh, so the lane names its address, the one external
-# destination of the namespace.
+# The lane out of the cluster is bound to the egress role's service account, not to a label any pod
+# of the namespace can carry, and to the egress role's label: the ingress pods run under their own
+# account and get no lane out. The peer ingress has no identity in this mesh, so the lane names its
+# address, the one external destination of the namespace.
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
@@ -116,7 +116,7 @@ metadata:
     ztd.facis.io/l7-owner: none
 spec:
   endpointSelector:
-    matchLabels: {io.cilium.k8s.policy.serviceaccount: atls-gateway, app.kubernetes.io/component: egress}
+    matchLabels: {io.cilium.k8s.policy.serviceaccount: atls-gateway-egress, app.kubernetes.io/component: egress}
   egress:
     - toCIDR: [{{ printf "%s/32" $e.peer.address | quote }}]
       toPorts: [{ports: [{port: {{ $e.peer.port | quote }}, protocol: TCP}]}]

@@ -79,11 +79,13 @@ ingress:
   # address belongs to the attested-channel ingress (deployment/helm/atls-gateway), which forwards the
   # peer's TLS, unread, to this entry. The Service is then ClusterIP on `port` (service.type must be
   # ClusterIP, service.port is not used), the port stays under mesh mutual TLS, and the entry admits only
-  # the attested ingress's pods and identity (service account `serviceAccount` of this namespace).
+  # the attested ingress's pods and identity (service account `serviceAccount` of this namespace: the
+  # attested gateway's ingress role, atls-gateway-ingress; its egress role runs as atls-gateway-egress
+  # and is refused).
   # sourceRanges is not used. The TRAIN allow list works as without the channel.
   behindChannel:
     enabled: false
-    serviceAccount: atls-gateway
+    serviceAccount: atls-gateway-ingress
   upstream: {name: "", port: 8080}
   # The TRAIN allow list (ZT-18), off by default. Enabled, the entry demands a client certificate
   # issued by clientCaCert and asks `connector admit-peers` (a container of this pod, the connector

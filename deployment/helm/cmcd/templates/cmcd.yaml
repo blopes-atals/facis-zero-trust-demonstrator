@@ -117,7 +117,8 @@ spec:
       protocol: TCP
 ---
 # Mesh mutual TLS on every port: the gateway reaches cmcd through its sidecar, under the mesh's
-# identity rule of the lane atls-gateway-to-cmcd (zone-policy renders the allow rule).
+# identity rules of the lanes atls-gateway-{ingress,egress}-to-cmcd (zone-policy renders the allow
+# rules).
 apiVersion: security.istio.io/v1
 kind: PeerAuthentication
 metadata:

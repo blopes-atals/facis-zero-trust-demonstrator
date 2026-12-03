@@ -69,14 +69,17 @@ contract with the component charts:
 | Lane | From (data plane) | Caller's service account | To (management plane) |
 |---|---|---|---|
 | `pdp-adapter-to-tsa` | `app.kubernetes.io/name=ztd-policy-evaluator` (the guard chart's PDP adapter) | `ztd-policy-evaluator` | `tsa-policy-engine` |
-| `atls-gateway-to-cmcd` | `atls-gateway` (the attested-channel gateway, [deployment/helm/atls-gateway](../deployment/helm/atls-gateway/README.md); IF-07 v0) | `atls-gateway` | `cmcd` (the attester, [deployment/helm/cmcd](../deployment/helm/cmcd/README.md)) |
-| `atls-gateway-to-tcr` | `atls-gateway` (as above) | `atls-gateway` | `tcr` (reserved: the TCR has no chart yet) |
+| `atls-gateway-ingress-to-cmcd` | `atls-gateway` (the attested-channel gateway's ingress role, [deployment/helm/atls-gateway](../deployment/helm/atls-gateway/README.md); IF-07 v0) | `atls-gateway-ingress` | `cmcd` (the attester, [deployment/helm/cmcd](../deployment/helm/cmcd/README.md)) |
+| `atls-gateway-egress-to-cmcd` | `atls-gateway` (the gateway's egress role, as above) | `atls-gateway-egress` | `cmcd` (as above) |
+| `atls-gateway-ingress-to-tcr` | `atls-gateway` (the gateway's ingress role, as above) | `atls-gateway-ingress` | `tcr` (reserved: the TCR has no chart yet) |
+| `atls-gateway-egress-to-tcr` | `atls-gateway` (the gateway's egress role, as above) | `atls-gateway-egress` | `tcr` (as above) |
 | `workloads-to-otel-collector` | every data-plane pod | none: the whole plane (the namespace) | `otel-collector`, ports 4317 and 4318 only |
 | `token-store-to-verification-service` | `ztd-token-store` (`app.kubernetes.io/component=server`) | `ztd-token-store` | `verification-service`, port 8080 only |
 | `connector-to-openbao` | `ztd-connector` | `ztd-connector` | `openbao` (`component=server`), port 8200 only |
 | `token-store-to-openbao` | `ztd-token-store` (`app.kubernetes.io/component=server`) | `ztd-token-store` | `openbao` (`component=server`), port 8200 only |
 
-The two `atls-gateway` lanes start in the gateway's namespace (`namespaceOf: atlsGateway`): the data
+The four `atls-gateway` lanes, one per role and destination (the gateway chart runs each role under its
+own account, so a lane admits one role's principal; the selector names the gateway only), start in the gateway's namespace (`namespaceOf: atlsGateway`): the data
 plane, or the namespace the zone file gives in `atlsGateway.namespace` (zone B: `ztd-m3-b`, beside its
 entry); the umbrella, the installer's copy to zone-policy and its pairs check resolve it the same way.
 
@@ -91,7 +94,7 @@ login and the pipeline ([Keycloak integration](keycloak.md#connector-boundary)).
 without a caller would only widen what the matrix exists to limit.
 
 Every row records its single L7 enforcement owner in `l7Owner`, `sidecar` (the destination's Envoy
-sidecar) or `none`, required by the schema; the five shipped rows are `sidecar`. `cilium` is not a
+sidecar) or `none`, required by the schema; every shipped row is `sidecar`. `cilium` is not a
 value: under the mesh-wide STRICT mTLS Cilium sees only ciphertext on these paths, and the
 `zone-policy` release refuses, in plane namespaces, Cilium policies that send traffic to Cilium's L7 proxy and Cilium Envoy configurations (`l7-owner-is-the-mesh`). Both
 NetworkPolicies of a row and its mesh rule `allow-<name>` carry the owner as the annotation

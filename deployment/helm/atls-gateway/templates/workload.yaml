@@ -1,16 +1,22 @@
 {{- $v := .Values }}
-# One account for the zone's gateway pods: the identity the umbrella's lanes to cmcd and to the TCR
-# admit (atls-gateway-to-cmcd, atls-gateway-to-tcr), and the identity the egress lane to the peer is
-# bound to.
-apiVersion: v1
-kind: ServiceAccount
-metadata:
-  name: atls-gateway
-  namespace: {{ .Release.Namespace }}
-automountServiceAccountToken: false
+{{- $first := true }}
 {{- range $role := list "ingress" "egress" }}
 {{- $r := index $v $role }}
 {{- if $r.enabled }}
+{{- /* One account per role, atls-gateway-<role>: the identity the umbrella's lanes to cmcd and to the
+TCR admit for that role (atls-gateway-<role>-to-cmcd, atls-gateway-<role>-to-tcr), the one principal an
+entry behind the channel admits (the ingress), and the one the lane to the peer is bound to (the
+egress). A rule meant for one role never admits the other. */}}
+{{- if not $first }}
+---
+{{- end }}
+{{- $first = false }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: atls-gateway-{{ $role }}
+  namespace: {{ $.Release.Namespace }}
+automountServiceAccountToken: false
 {{- /* ingress.perNode: one ingress pod on every node (externalTrafficPolicy Local drops a connection
 on a node without the pod), its update starting a node's new pod before it stops the old one. */}}
 {{- $perNode := and (eq $role "ingress") (kindIs "bool" $r.perNode) $r.perNode }}
@@ -48,7 +54,7 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
     spec:
-      serviceAccountName: atls-gateway
+      serviceAccountName: atls-gateway-{{ $role }}
       automountServiceAccountToken: false
       enableServiceLinks: false
       {{- with $v.nodeSelector }}

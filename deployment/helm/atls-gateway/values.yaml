@@ -4,9 +4,10 @@
 # one is enabled. Every channel is mutual attestation over TLS 1.3; the gateway has no plain-TLS
 # mode and no other mode switch.
 #
-# The pods carry the label app.kubernetes.io/name=atls-gateway and the service account atls-gateway:
-# the contract the umbrella's allow matrix states for the lanes atls-gateway-to-cmcd and
-# atls-gateway-to-tcr (deployment/helm/ztd/values.yaml). Workload names start with `name` (ztd-…).
+# The pods carry the label app.kubernetes.io/name=atls-gateway and their role's service account,
+# atls-gateway-ingress or atls-gateway-egress: the contract the umbrella's allow matrix states for the
+# lanes atls-gateway-{ingress,egress}-to-cmcd and atls-gateway-{ingress,egress}-to-tcr
+# (deployment/helm/ztd/values.yaml). Workload names start with `name` (ztd-…).
 name: ztd-atls-gateway
 # The gateway image, by digest only (deployment/docker/atls-gateway).
 image: {repository: ghcr.io/eclipse-xfsc/facis-zero-trust-demonstrator/atls-gateway, digest: ""}
@@ -32,7 +33,7 @@ tlsSecret: ""
 trustCaCert: ""
 # The zone's attester, CMC's cmcd (deployment/helm/cmcd, management plane): the gateway's own
 # evidence is produced there and the peer's evidence is verified there, over the umbrella's lane
-# atls-gateway-to-cmcd. host:port of its Service.
+# atls-gateway-<role>-to-cmcd. host:port of its Service.
 cmcd:
   address: cmcd.ztd-mgmt.svc.cluster.local:9955
 

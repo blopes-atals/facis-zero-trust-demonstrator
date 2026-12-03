@@ -278,8 +278,17 @@ for z in "${zones[@]}"; do
     exit "$failures"
   fi
   for role in ingress egress; do
+    # Each role runs under its own account, the principal its lane to cmcd admits: a role started only
+    # if its own lane (atls-gateway-<role>-to-cmcd) carried its startup check.
+    accounts=$(k "$z" -n ztd-data get pods -l "app.kubernetes.io/name=atls-gateway,app.kubernetes.io/component=$role" \
+      -o jsonpath='{range .items[*]}{.spec.serviceAccountName}{"\n"}{end}' 2>/dev/null | sort -u | tr '\n' ' ')
+    if [ "$accounts" = "atls-gateway-$role " ]; then
+      pass "zone $z $role: the role's pods run under their own account atls-gateway-$role"
+    else
+      fail "zone $z $role: the role's pods run under '${accounts% }', not atls-gateway-$role alone"
+    fi
     if await "$z" "$role" '.decision == "started" and .reason == "evidence_verified"' 120; then
-      pass "zone $z $role: the startup check verified the zone's own evidence against Git before serving"
+      pass "zone $z $role: the startup check verified the zone's own evidence against Git before serving (over the lane atls-gateway-$role-to-cmcd)"
     else
       fail "zone $z $role: no startup decision recorded: $(events "$z" "$role" | tail -3)"
     fi
@@ -332,7 +341,8 @@ kind: Service
 metadata: {name: ztd-echo}
 spec: {selector: {app.kubernetes.io/name: ztd-echo}, ports: [{name: tcp-http, port: 8080, targetPort: 8080}]}
 ---
-# The echo admits the gateway's ingress only (the mesh default deny admits nothing else).
+# The echo admits the gateway's ingress role only, by its own account (the mesh default deny admits
+# nothing else; the egress role runs as atls-gateway-egress).
 apiVersion: security.istio.io/v1
 kind: AuthorizationPolicy
 metadata: {name: ztd-echo-from-gateway}
@@ -340,7 +350,7 @@ spec:
   selector: {matchLabels: {app.kubernetes.io/name: ztd-echo}}
   action: ALLOW
   rules:
-    - from: [{source: {principals: ["$td/ns/ztd-data/sa/atls-gateway"]}}]
+    - from: [{source: {principals: ["$td/ns/ztd-data/sa/atls-gateway-ingress"]}}]
       to: [{operation: {ports: ["8080"]}}]
 ---
 apiVersion: apps/v1

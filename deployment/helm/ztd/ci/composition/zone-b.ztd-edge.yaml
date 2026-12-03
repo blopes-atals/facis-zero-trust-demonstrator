@@ -8,7 +8,7 @@ ingress:
   tlsSecret: ztd-edge-tls
   service: {type: ClusterIP}
   upstream: {name: ztd-participant, port: 8080}
-  behindChannel: {enabled: true}
+  behindChannel: {enabled: true, serviceAccount: atls-gateway-ingress}
   peerAllowList:
     enabled: true
     image: {digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"}

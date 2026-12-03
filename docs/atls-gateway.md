@@ -84,10 +84,11 @@ Two releases of a participant zone, installed by the zone installer from the zon
 | Release | Plane | Zone file | Pods |
 |---|---|---|---|
 | `ztd-cmcd` | management | `cmcd.install`, `cmcd.namespace`, `cmcd.values` | `app.kubernetes.io/name=cmcd`, service account `cmcd`, Service `cmcd` |
-| `ztd-atls-gateway` | data (zone B: `ztd-m3-b`, beside its entry) | `atlsGateway.install`, `atlsGateway.namespace`, `atlsGateway.values` | `app.kubernetes.io/name=atls-gateway`, service account `atls-gateway`; one Deployment per role, or for the ingress a DaemonSet with one pod on every node (`ingress.perNode`) |
+| `ztd-atls-gateway` | data (zone B: `ztd-m3-b`, beside its entry) | `atlsGateway.install`, `atlsGateway.namespace`, `atlsGateway.values` | `app.kubernetes.io/name=atls-gateway`, one service account per role (`atls-gateway-ingress`, `atls-gateway-egress`, each created only when its role is enabled); one Deployment per role, or for the ingress a DaemonSet with one pod on every node (`ingress.perNode`) |
 
-The labels and accounts are the umbrella's contract for the lanes `atls-gateway-to-cmcd` and
-`atls-gateway-to-tcr` ([Umbrella chart](umbrella-chart.md)): the network lane and the mesh allow rule
+The labels and accounts are the umbrella's contract for the lanes `atls-gateway-{ingress,egress}-to-cmcd`
+and `atls-gateway-{ingress,egress}-to-tcr`, one per role ([Umbrella chart](umbrella-chart.md)): a lane's mesh
+rule admits its role's account only, so a rule meant for one role never admits the other. The network lane and the mesh allow rule
 from the gateway's namespace to cmcd are the umbrella's and zone-policy's, not the charts'. Their
 source is `atlsGateway.namespace` when the zone sets it (`namespaceOf: atlsGateway` in the rows), the
 data plane otherwise. In `ztd-m3-b` the pods take that namespace's proxy runtime from the injector, as
@@ -101,8 +102,8 @@ in `mesh.mode: sidecar`, or `istio.io/rev` with `mesh.revision`) and a plane lab
 under the zone's mesh-wide STRICT mutual TLS. The installer checks that the namespace exists, not its
 labels. Only the two-zone kind proof
 (`scripts/verify-connector-channel/kind.sh`) creates a stand-in for it on its throwaway cluster, from
-`scripts/verify-connector-routing/fixtures/m3-namespace.yaml`, in the operator's place. Because the umbrella renders `allow-atls-gateway-to-cmcd-egress`
-and `allow-atls-gateway-to-tcr-egress` there whenever `atlsGateway.namespace` is set, even with
+`scripts/verify-connector-routing/fixtures/m3-namespace.yaml`, in the operator's place. Because the umbrella renders `allow-atls-gateway-{ingress,egress}-to-cmcd-egress`
+and `allow-atls-gateway-{ingress,egress}-to-tcr-egress` there whenever `atlsGateway.namespace` is set, even with
 `atlsGateway.install: false`, `scripts/install-zone/install.sh install` checks it after rendering and stops
 before it changes the cluster, naming the namespace and the release, when it does not exist
 ([Zone installer](https://github.com/eclipse-xfsc/facis-zero-trust-demonstrator/tree/main/scripts/install-zone)). What the gateway
@@ -111,7 +112,7 @@ chart adds is its own two edges and their hops:
 | Hop | Policy | Layer | L7 owner |
 |---|---|---|---|
 | caller-to-gateway (egress) | `<name>-callers` NetworkPolicy by the callers' labels; `<name>-callers` AuthorizationPolicy by their principals | mesh mutual TLS | sidecar |
-| gateway-to-peer (egress) | `<name>-peer` CiliumNetworkPolicy: the gateway's service account and the egress role (`app.kubernetes.io/component: egress`, so the ingress pods of the same account get no lane out) to the peer ingress's address/32 and port, the namespace's one lane out | the attested channel | none |
+| gateway-to-peer (egress) | `<name>-peer` CiliumNetworkPolicy: the egress role's service account (`atls-gateway-egress`) and label (`app.kubernetes.io/component: egress`, so the ingress pods, under their own account, get no lane out) to the peer ingress's address/32 and port, the namespace's one lane out | the attested channel | none |
 | outside-to-entry (ingress) | `<name>-entry` NetworkPolicy from `ingress.sourceRanges` (and, on a LoadBalancer, the Service's `loadBalancerSourceRanges`); `<name>-tls` PeerAuthentication STRICT with the entry port DISABLE; `<name>-public` AuthorizationPolicy for that port | the attested channel | none |
 | entry-to-upstream (ingress) | `<name>-upstream` NetworkPolicy to the upstream's pods and port; the upstream's Service port is opaque to the sidecar, a TCP port (`tcp`, `tcp-…`) or a TLS port (`tls`, `tls-…`, `https`, `https-…`), by its `appProtocol` when set (it decides over the name, as in Istio) and by its name otherwise, never an HTTP one (`http…`, `grpc…`, `appProtocol: http`) and never UDP, since the bytes carry the peer zone's Host header and an HTTP port would have the sidecar route by it; `ingress.upstream.protocol` (`tcp` or `tls`) says which, and the composed render checks it against the upstream's Service | mesh mutual TLS | sidecar |
 
@@ -152,7 +153,7 @@ it checks on the entry's certificate.
 `ingress.upstream`, a Service of its own namespace: the entry `ztd-edge` on 8443, port name `https`
 (`ingress.upstream.protocol: tls`), under mesh mutual TLS STRICT. So the attested gateway is installed in
 the entry's namespace, `ztd-m3-b`. The entry admits only the attested ingress's pods and identity
-(`<trustDomain>/ns/ztd-m3-b/sa/atls-gateway`) in its `ingress.behindChannel` mode, and the zone's public
+(`<trustDomain>/ns/ztd-m3-b/sa/atls-gateway-ingress`; the egress role's `atls-gateway-egress` is refused) in its `ingress.behindChannel` mode, and the zone's public
 address becomes the attested ingress's. Zone B's balancer sends connections to every node, and the
 ingress's Service keeps `externalTrafficPolicy: Local`: the pod sees zone A's egress address, so its
 `<name>-entry` lane and the Service's `loadBalancerSourceRanges` both admit that one address, and a node

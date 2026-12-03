@@ -65,7 +65,8 @@ belongs to the attested-channel ingress, which forwards the peer's TLS, unread, 
 `helm.sh/resource-policy: keep`. The port stays under the namespace's mesh mutual TLS (STRICT; no `<name>-tls`):
 `<name>-entry` admits only the attested ingress's pods (hop `channel-to-entry`, owner `sidecar`), and
 `<name>-channel` (AuthorizationPolicy, in place of `<name>-public`) admits only its identity,
-`<trustDomain>/ns/<namespace>/sa/atls-gateway` (`ingress.behindChannel.serviceAccount`), on that port, with
+`<trustDomain>/ns/<namespace>/sa/atls-gateway-ingress` (`ingress.behindChannel.serviceAccount`, the attested
+gateway's ingress role; its egress role runs as `atls-gateway-egress` and is refused), on that port, with
 no HTTP field (the port carries TLS). `trustDomain` is required in this mode. The TRAIN allow list below works
 unchanged: the client certificate the entry sees is the peer gateway's own.
 

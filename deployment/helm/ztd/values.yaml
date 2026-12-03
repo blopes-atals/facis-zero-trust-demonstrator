@@ -287,14 +287,26 @@ allowMatrix:
   # (deployment/helm/cmcd, release ztd-cmcd) honour; the TCR lane stays unused until the TCR has a
   # chart. They hold the ZT-55 design's Attestation and TRAIN (resolution) roles. The source is the
   # gateway's namespace (atlsGateway.namespace: zone B installs it beside its entry, in ztd-m3-b),
-  # the data plane when the zone does not set one.
-  - name: atls-gateway-to-cmcd
-    from: { plane: data, namespaceOf: atlsGateway, podSelector: { app.kubernetes.io/name: atls-gateway }, serviceAccount: atls-gateway }
+  # the data plane when the zone does not set one. One row per role (the gateway chart runs each role
+  # under its own account, atls-gateway-ingress and atls-gateway-egress): the podSelector names the
+  # gateway only, and the role split lives in the mesh principal, so no row admits the other role.
+  - name: atls-gateway-ingress-to-cmcd
+    from: { plane: data, namespaceOf: atlsGateway, podSelector: { app.kubernetes.io/name: atls-gateway }, serviceAccount: atls-gateway-ingress }
     to: { plane: management, podSelector: { app.kubernetes.io/name: cmcd }, serviceAccount: cmcd }
     enforcedBy: mesh
     l7Owner: sidecar
-  - name: atls-gateway-to-tcr
-    from: { plane: data, namespaceOf: atlsGateway, podSelector: { app.kubernetes.io/name: atls-gateway }, serviceAccount: atls-gateway }
+  - name: atls-gateway-egress-to-cmcd
+    from: { plane: data, namespaceOf: atlsGateway, podSelector: { app.kubernetes.io/name: atls-gateway }, serviceAccount: atls-gateway-egress }
+    to: { plane: management, podSelector: { app.kubernetes.io/name: cmcd }, serviceAccount: cmcd }
+    enforcedBy: mesh
+    l7Owner: sidecar
+  - name: atls-gateway-ingress-to-tcr
+    from: { plane: data, namespaceOf: atlsGateway, podSelector: { app.kubernetes.io/name: atls-gateway }, serviceAccount: atls-gateway-ingress }
+    to: { plane: management, podSelector: { app.kubernetes.io/name: tcr }, serviceAccount: tcr }
+    enforcedBy: mesh
+    l7Owner: sidecar
+  - name: atls-gateway-egress-to-tcr
+    from: { plane: data, namespaceOf: atlsGateway, podSelector: { app.kubernetes.io/name: atls-gateway }, serviceAccount: atls-gateway-egress }
     to: { plane: management, podSelector: { app.kubernetes.io/name: tcr }, serviceAccount: tcr }
     enforcedBy: mesh
     l7Owner: sidecar

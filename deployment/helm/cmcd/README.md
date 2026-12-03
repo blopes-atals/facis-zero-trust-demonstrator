@@ -4,10 +4,11 @@ The zone's attester: CMC's `cmcd` ([Fraunhofer-AISEC/cmc](https://github.com/Fra
 the version `go.mod` pins, built by [deployment/docker/cmcd](../../docker/cmcd/Dockerfile) with the
 software driver only (no TEE; [ADR-0011](../../../docs/adr/0011-mock-tee-evidence-format-and-provisioning.md)).
 It runs in the management plane as release `ztd-cmcd`: the attested-channel gateway asks it for the
-zone's own evidence and has the peer zone's evidence verified by it, over the umbrella's lane
-`atls-gateway-to-cmcd` ([docs/umbrella-chart.md](../../../docs/umbrella-chart.md)), whose destination
+zone's own evidence and has the peer zone's evidence verified by it, over the umbrella's lanes
+`atls-gateway-ingress-to-cmcd` and `atls-gateway-egress-to-cmcd`, one per role of the gateway
+([docs/umbrella-chart.md](../../../docs/umbrella-chart.md)), whose destination
 this chart's pods are (label `app.kubernetes.io/name=cmcd`, service account `cmcd`, Service `cmcd` on
-`port`). Nothing else reaches it: the mesh default deny admits the lane's identity only, and the
+`port`). Nothing else reaches it: the mesh default deny admits the lanes' identities only, and the
 gRPC API, plain on the pod, is under mesh mutual TLS between the two sidecars (`<name>`
 PeerAuthentication STRICT).
 

@@ -1,6 +1,6 @@
 # The kind zone (deployment/helm/ztd/ci/values.yaml): the CI render and the local proof.
 # scripts/install-zone fills trustDomain, the plane namespaces and the pairs from the zone file over
-# the umbrella's defaults; CI renders with this file. The pairs are five allowMatrix rows of the
+# the umbrella's defaults; CI renders with this file. The pairs are seven allowMatrix rows of the
 # umbrella (deployment/helm/ztd/values.yaml) in the shape the installer hands over, and one
 # intra-plane pair that exists only here, so that the render shows a same-plane rule as well (it
 # names no l7Owner, so it renders the default, sidecar).
@@ -15,13 +15,21 @@ pairs:
     l7Owner: sidecar
     from: { plane: data, serviceAccount: ztd-policy-evaluator }
     to: { plane: management, podSelector: { app.kubernetes.io/name: tsa-policy-engine } }
-  - name: atls-gateway-to-cmcd
+  - name: atls-gateway-ingress-to-cmcd
     l7Owner: sidecar
-    from: { plane: data, serviceAccount: atls-gateway }
+    from: { plane: data, serviceAccount: atls-gateway-ingress }
     to: { plane: management, podSelector: { app.kubernetes.io/name: cmcd } }
-  - name: atls-gateway-to-tcr
+  - name: atls-gateway-egress-to-cmcd
     l7Owner: sidecar
-    from: { plane: data, serviceAccount: atls-gateway }
+    from: { plane: data, serviceAccount: atls-gateway-egress }
+    to: { plane: management, podSelector: { app.kubernetes.io/name: cmcd } }
+  - name: atls-gateway-ingress-to-tcr
+    l7Owner: sidecar
+    from: { plane: data, serviceAccount: atls-gateway-ingress }
+    to: { plane: management, podSelector: { app.kubernetes.io/name: tcr } }
+  - name: atls-gateway-egress-to-tcr
+    l7Owner: sidecar
+    from: { plane: data, serviceAccount: atls-gateway-egress }
     to: { plane: management, podSelector: { app.kubernetes.io/name: tcr } }
   - name: workloads-to-otel-collector
     l7Owner: sidecar

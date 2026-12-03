@@ -16,7 +16,7 @@ only when set, fixes a LoadBalancer's address, a zone fact set at rollout and ne
 checked for `ingress.peerIdentity` and its evidence verified by the zone's cmcd, and the stream is
 forwarded as it is, bytes intact, to `ingress.upstream` (`name` is both the Service dialled and the
 pods' `app.kubernetes.io/name` label of the network lane; `port` the port of both), whose own rules
-must admit this release's identity (`<trust domain>/ns/<namespace>/sa/atls-gateway`). The upstream's
+must admit the ingress role's identity (`<trust domain>/ns/<namespace>/sa/atls-gateway-ingress`). The upstream's
 Service port must be opaque to the sidecar: a TCP port (`tcp`, `tcp-…`) or a TLS port (`tls`, `tls-…`,
 `https`, `https-…`), by its `appProtocol` when set (it decides over the name, as in Istio) and by its name
 otherwise, never an HTTP one (`http…`, `grpc…`, `appProtocol: http`): the bytes carry the
@@ -64,8 +64,8 @@ network layer, their service accounts at the mesh layer) on `egress.port`, plain
 TLS, and carries each stream to the peer zone's ingress at `egress.peer.address`:`egress.peer.port`
 over a channel it originates and attests, the peer's certificate checked for `egress.peer.identity`.
 Its one lane out of the cluster, to that address/32 on that port, is the CiliumNetworkPolicy
-`<name>-peer`, bound to the gateway's service account and to the egress role
-(`app.kubernetes.io/component: egress`), so the ingress pods, which share the account, get no lane out; the
+`<name>-peer`, bound to the egress role's service account (`atls-gateway-egress`) and label
+(`app.kubernetes.io/component: egress`), so the ingress pods, which run under their own account, get no lane out; the
 address is a zone fact given at install, never committed. `<name>-callers` (NetworkPolicy and
 AuthorizationPolicy) admit the callers; the Connector's zone gateway in its channel mode is one
 (`{serviceAccount: ztd-connector-gateway, podSelector: {app.kubernetes.io/name: ztd-connector-gateway}}`).
@@ -75,8 +75,10 @@ issued by the zone PKI with the URI subject alternative name `spiffe://<zone>/ga
 ([ADR-0010](../../../docs/adr/0010-session-attestation-through-cmcd.md), decision 5: a static zone
 certificate, never the mesh SVID); `trustCaCert` holds the CA(s) of both zones' gateway certificates.
 The zone's attester is `cmcd.address`, the Service of [deployment/helm/cmcd](../cmcd/README.md) in the
-management plane, reached over the umbrella's lane `atls-gateway-to-cmcd`; the pods carry the label
-`app.kubernetes.io/name=atls-gateway` and the service account `atls-gateway` that lane names
+management plane, reached over the umbrella's lanes `atls-gateway-ingress-to-cmcd` and
+`atls-gateway-egress-to-cmcd`; the pods carry the label `app.kubernetes.io/name=atls-gateway` and their
+role's service account, `atls-gateway-ingress` or `atls-gateway-egress` (one per enabled role, so a rule
+meant for one role never admits the other), the one each lane names
 ([docs/umbrella-chart.md](../../../docs/umbrella-chart.md)). Workload names start with `name`
 (`ztd-…`, the zone's naming rule): `<name>-ingress`, `<name>-egress`.
 
