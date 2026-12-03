@@ -279,7 +279,8 @@ facts; the CUG interconnect (SRS 2.4.3) is the transport this hop will run over.
   six checks); on the zones the inter-zone hop stays the Connector routing over verified TLS until the
   rollout installs it ([Specifications](specifications.md)). The kind proof runs A → B, then B → A
   (zone A's entry `ztd-edge` behind the channel, zone B's zone gateway in the channel mode, without the
-  TRAIN allow list); the zone rollout of B → A is in [OSC](environments/osc.md). The proof cuts the channel by replacing zone A's attested egress pod, not by letting the
+  TRAIN allow list; record [docs/evidences/connector-channel-kind-2026-12-03](evidences/connector-channel-kind-2026-12-03/README.md), both directions); the zone
+  rollout of B → A is in [OSC](environments/osc.md). The proof cuts the channel by replacing the caller zone's attested egress pod, not by letting the
   peer's evidence end: that the attested gateway closes a channel at the end of the peer's evidence is
   tested in Go (`TestChannelExpires`, `internal/connectorgateway`); the zone gateway's next request is
   observed on kind after the pod's cut only, not after a cut at the end of the evidence.

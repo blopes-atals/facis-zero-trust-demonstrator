@@ -1,0 +1,3 @@
+{"flags":"-","method":"GET","path":"/echo?msg=through-channel-a7714bd31c2b","request_id":"cd7e4ecc-0af3-4c9d-a0ca-6e5e00688dca","role":"ingress","status":200,"time":"2026-12-03T19:29:42.450Z","upstream":"<ztd-participant>:8080","user_agent":"curl/8.10.1"}
+{"flags":"UAEX","method":"GET","path":"/echo?msg=unlisted-b1568cdfb92e","request_id":"a4e82ffb-7255-4c71-ae48-b3f27275e946","role":"ingress","status":403,"time":"2026-12-03T19:29:47.479Z","upstream":null,"user_agent":"curl/8.10.1"}
+{"flags":"-","method":"GET","path":"/echo?msg=after-cut-acaa98c0eb84","request_id":"0c57c698-0370-41bf-8384-176d8697732b","role":"ingress","status":200,"time":"2026-12-03T19:33:01.619Z","upstream":"<ztd-participant>:8080","user_agent":"curl/8.10.1"}

@@ -1,0 +1,2 @@
+{"role":"egress","decision":"established","reason":"mutual_attestation","peer":"spiffe://zone-b/gateway","binding":"8c4119421b684090f74cb0962465b337458dbbaec26f49876a6cfc231e44ddc2","tlsVersion":772}
+{"role":"ingress","decision":"established","reason":"mutual_attestation","peer":"spiffe://zone-a/gateway","binding":"8c4119421b684090f74cb0962465b337458dbbaec26f49876a6cfc231e44ddc2","tlsVersion":772}

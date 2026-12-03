@@ -641,7 +641,8 @@ request ([OSC](environments/osc.md)).
 The composed renders of both zones hold both directions (`deployment/helm/ztd/ci/composition/`: zone A's
 `ztd-edge` and zone B's zone gateway beside the earlier releases), and the checks above run on them. Hop
 6 of B → A is checked on zone A's entry side only: the composition renders no Participant for zone A.
-The kind proof runs A → B, then B → A (`scripts/verify-connector-channel/kind.sh`, `verify.sh --direction`).
+The kind proof runs A → B, then B → A (`scripts/verify-connector-channel/kind.sh`, `verify.sh --direction`;
+record [connector-channel-kind-2026-12-03](evidences/connector-channel-kind-2026-12-03/README.md), both directions).
 
 **L7 owner of the Connector paths** (extending [the paths outside the matrix](#l7-owner-of-the-paths-outside-the-matrix)):
 

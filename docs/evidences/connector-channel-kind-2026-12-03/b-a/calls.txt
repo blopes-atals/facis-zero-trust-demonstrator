@@ -1,0 +1,9 @@
+other-role-unchanged: zone A egress pods 'bfa05151-a1f5-429d-ac90-11d5fca54bfa' -> 'bfa05151-a1f5-429d-ac90-11d5fca54bfa' (generation 1 -> 1), zone B ingress pods '79ad1096-6e14-441f-b211-8298414f5ba9' -> '79ad1096-6e14-441f-b211-8298414f5ba9' (generation 1 -> 1), A -> B answered 4 of 4, new decisions at zone A's egress 0, at zone B's ingress 0
+ztd-connector-gateway /echo?msg=through-channel-9e82f31d9911: 200 through-channel-9e82f31d9911
+probe in ztd-data (containers istio-validation,istio-proxy,probe, no client certificate) -> ztd-edge:8443: status=000command terminated with exit code 35, entry record: none
+impostor with the zone gateway's account -> zone A's attested ingress: status=000pod ztd-m3-b/ztd-impostor terminated (Error)
+ztd-connector-gateway /echo?msg=after-cut-d7c1321c8965: 200 after-cut-d7c1321c8965
+role-isolation: egress-role pod (containers istio-validation,istio-proxy,probe) -> zone A's ztd-edge:8443: status=000command terminated with exit code 35, entry record: none
+role-isolation: ingress-role pod (containers istio-validation,istio-proxy,probe) -> zone A's ztd-edge:8443: status=200, entry record: {"flags":"-","method":"GET","path":"/echo?msg=ingress-role-a8af6b29c6fa","request_id":"3a514b69-8683-4369-ac0e-4dc90027bd4e","role":"ingress","status":200,"time":"2026-12-03T19:36:09.918Z","upstream":"<ztd-participant>:8080","user_agent":"curl/8.10.1"}
+role-isolation: zone A ingress: atls-gateway-ingress; zone A egress: atls-gateway-egress; zone B ingress: atls-gateway-ingress; zone B egress: atls-gateway-egress; 
+zone A ztd-connector-gateway /echo?msg=a-b-again-8719ed511ac8: 200 a-b-again-8719ed511ac8

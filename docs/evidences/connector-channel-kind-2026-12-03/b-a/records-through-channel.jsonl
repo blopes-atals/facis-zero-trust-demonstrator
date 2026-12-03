@@ -1,0 +1,4 @@
+{"flags":"-","method":"GET","path":"/echo?msg=through-channel-9e82f31d9911","peer":"ztd-edge.ztd-data.svc.cluster.local","request_id":"c8ff1001-2c31-4d74-a0d0-9297e08b4519","role":"egress:zone-a","status":200,"time":"2026-12-03T19:34:18.213Z","upstream":"<ztd-atls-gateway-egress>:8080","user_agent":"curl/8.10.1"}
+{"role":"egress","decision":"established","reason":"mutual_attestation","peer":"spiffe://zone-a/gateway","binding":"3e3ea49491ef0fbca817d77fcd881271da85560c566d80cf3fe0dab9940def80","tlsVersion":772}
+{"role":"ingress","decision":"established","reason":"mutual_attestation","peer":"spiffe://zone-b/gateway","binding":"3e3ea49491ef0fbca817d77fcd881271da85560c566d80cf3fe0dab9940def80","tlsVersion":772}
+{"flags":"-","method":"GET","path":"/echo?msg=through-channel-9e82f31d9911","request_id":"e9c6ac83-eaaf-4555-a00e-ec5421a8e82e","role":"ingress","status":200,"time":"2026-12-03T19:34:18.376Z","upstream":"<ztd-participant>:8080","user_agent":"curl/8.10.1"}

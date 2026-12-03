@@ -1,0 +1,11 @@
+{
+  "at": "2026-12-03T19:33:35Z",
+  "zoneAEgress": {
+    "uids": "bfa05151-a1f5-429d-ac90-11d5fca54bfa",
+    "generation": "1"
+  },
+  "zoneBIngress": {
+    "uids": "79ad1096-6e14-441f-b211-8298414f5ba9",
+    "generation": "1"
+  }
+}
