@@ -133,7 +133,12 @@ def edge_fields(d, channel=False):
     if hop == "gateway-to-peer" and d.get("kind") == "CiliumNetworkPolicy" and set(spec) == {"endpointSelector", "egress"}:
         sel, eg = spec["endpointSelector"], spec["egress"]
         account = {"io.cilium.k8s.policy.serviceaccount": ((sel or {}).get("matchLabels") or {}).get("io.cilium.k8s.policy.serviceaccount")}
-        if not (sel in ({"matchLabels": account}, {"matchLabels": {**account, "app.kubernetes.io/component": "egress"}})
+        # The attested egress's lane out (route attested-egress:<peer>) must name the egress role as well
+        # as its account: selected by an account alone, it would hand a lane out of the cluster to any
+        # pod of that account, the ingress role's included when an account were shared.
+        role = {"matchLabels": {**account, "app.kubernetes.io/component": "egress"}}
+        shapes = (role,) if str(ann["ztd.facis.io/connector-route"]).startswith("attested-egress:") else ({"matchLabels": account}, role)
+        if not (sel in shapes
                 and isinstance(eg, list) and len(eg) == 1 and set(eg[0]) == {"toCIDR", "toPorts"}):
             return set()
         cidr, tp = eg[0]["toCIDR"], eg[0]["toPorts"]

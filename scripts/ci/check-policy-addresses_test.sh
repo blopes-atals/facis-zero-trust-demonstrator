@@ -131,7 +131,7 @@ peer='  endpointSelector: {matchLabels: {io.cilium.k8s.policy.serviceaccount: zt
 entry='  podSelector: {matchLabels: {app: gw}}
   policyTypes: [Ingress]
   ingress: [{from: [{ipBlock: {cidr: 0.0.0.0/0}}], ports: [{protocol: TCP, port: 8443}]}]'
-edge "$work/edge-peer.yaml" gateway-to-peer CiliumNetworkPolicy "$peer" egress
+edge "$work/edge-peer.yaml" gateway-to-peer CiliumNetworkPolicy "$peer" egress:zone-b
 expect "the gateway's egress to the peer entry is declared in a gateway render" 0 \
   'EDGE planted: edge-peer CiliumNetworkPolicy ztd-data/edge: declared Connector edge hop gateway-to-peer' \
   --edge-manifest planted "$work/edge-peer.yaml"
@@ -156,7 +156,7 @@ expect "an entry hop of another kind fails" 1 'FAIL planted: edge-kind CiliumNet
   --edge-manifest planted "$work/edge-kind.yaml"
 for bad in 0 '""' null; do
   edge "$work/edge-port.yaml" gateway-to-peer CiliumNetworkPolicy "  endpointSelector: {matchLabels: {io.cilium.k8s.policy.serviceaccount: ztd-connector-gateway}}
-  egress: [{toCIDR: [\"192.0.2.10/32\"], toPorts: [{ports: [{port: $bad, protocol: TCP}]}]}]" egress
+  egress: [{toCIDR: [\"192.0.2.10/32\"], toPorts: [{ports: [{port: $bad, protocol: TCP}]}]}]" egress:zone-b
   expect "a peer hop on port $bad (every port) fails" 1 'FAIL planted: edge-port CiliumNetworkPolicy ztd-data/edge: key toCIDR' \
     --edge-manifest planted "$work/edge-port.yaml"
 done
@@ -190,17 +190,22 @@ expect "an in-mesh policy given the edge annotations still fails" 1 \
   'FAIL planted: annotated NetworkPolicy ztd-mgmt/allow-pdp-adapter-to-tsa-ingress: key ipBlock' \
   --edge-manifest planted "$work/annotated.yaml"
 
-# 4b. The attested egress's lane out, selected by its account and its role (the ingress pods share the
-#     account and get no lane): declared; a selector with any other label is not the chart's shape.
-edge "$work/edge-role.yaml" gateway-to-peer CiliumNetworkPolicy '  endpointSelector: {matchLabels: {io.cilium.k8s.policy.serviceaccount: atls-gateway, app.kubernetes.io/component: egress}}
+# 4b. The attested egress's lane out, selected by the egress role's account and its role label (the
+#     ingress pods run under their own account and get no lane): declared; a selector with any other
+#     label, or the account alone, is not the chart's shape.
+edge "$work/edge-role.yaml" gateway-to-peer CiliumNetworkPolicy '  endpointSelector: {matchLabels: {io.cilium.k8s.policy.serviceaccount: atls-gateway-egress, app.kubernetes.io/component: egress}}
   egress: [{toCIDR: ["192.0.2.10/32"], toPorts: [{ports: [{port: "443", protocol: TCP}]}]}]' attested-egress:zone-b
 expect "the attested egress's lane selected by account and role is declared" 0 \
   'EDGE planted: edge-role CiliumNetworkPolicy ztd-data/edge: declared Connector edge hop gateway-to-peer' \
   --edge-manifest planted "$work/edge-role.yaml"
-edge "$work/edge-other-label.yaml" gateway-to-peer CiliumNetworkPolicy '  endpointSelector: {matchLabels: {io.cilium.k8s.policy.serviceaccount: atls-gateway, app.kubernetes.io/component: ingress}}
+edge "$work/edge-other-label.yaml" gateway-to-peer CiliumNetworkPolicy '  endpointSelector: {matchLabels: {io.cilium.k8s.policy.serviceaccount: atls-gateway-egress, app.kubernetes.io/component: ingress}}
   egress: [{toCIDR: ["192.0.2.10/32"], toPorts: [{ports: [{port: "443", protocol: TCP}]}]}]' attested-egress:zone-b
 expect "a lane out selecting the ingress role fails" 1 'FAIL planted: edge-other-label CiliumNetworkPolicy ztd-data/edge: key toCIDR' \
   --edge-manifest planted "$work/edge-other-label.yaml"
+edge "$work/edge-account-only.yaml" gateway-to-peer CiliumNetworkPolicy '  endpointSelector: {matchLabels: {io.cilium.k8s.policy.serviceaccount: atls-gateway-ingress}}
+  egress: [{toCIDR: ["192.0.2.10/32"], toPorts: [{ports: [{port: "443", protocol: TCP}]}]}]' attested-egress:zone-b
+expect "an attested lane out selected by account alone fails" 1 'FAIL planted: edge-account-only CiliumNetworkPolicy ztd-data/edge: key toCIDR' \
+  --edge-manifest planted "$work/edge-account-only.yaml"
 
 # 4c. connector-gateway in a channel mode is no edge chart: its render names no address, and a lane out
 #     planted in it, in the exact shape the direct mode renders, fails even as a gateway render.
