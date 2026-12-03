@@ -98,11 +98,13 @@ trap cleanup EXIT
 
 # Records, one JSON object per line, since a time: the zone gateways' and the entry's access records,
 # the attested gateways' decisions, the allow list's decisions.
+# The attested roles are read by label without the probe pods of role-isolation (ztd.facis.io/probe), which
+# carry a role's labels but no gateway container.
 envoy_records() { "$cz" -n "$cns" logs "deploy/$1" -c envoy --since-time="$2" 2>/dev/null | grep '^{' || true; }
 entry_records() { "$ez" -n "$ens" logs deploy/ztd-edge -c envoy --since-time="$1" 2>/dev/null | grep '^{' || true; }
 allow_events() { "$ez" -n "$ens" logs deploy/ztd-edge -c admit-peers --since-time="$1" 2>/dev/null | grep '^{' || true; }
 attested() { # ZONE NAMESPACE ROLE SINCE
-  "$1" -n "$2" logs -l "app.kubernetes.io/name=atls-gateway,app.kubernetes.io/component=$3" -c atls-gateway \
+  "$1" -n "$2" logs -l "app.kubernetes.io/name=atls-gateway,app.kubernetes.io/component=$3,!ztd.facis.io/probe" -c atls-gateway \
     --since-time="$4" --tail=-1 2>/dev/null | grep '^{' || true
 }
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
@@ -144,7 +146,7 @@ redact() {
 
 # --- other-role-unchanged (b-a, first: nothing of this run touches A -> B before it) -----------------------
 if [ "$direction" = b-a ]; then
-  uids() { "$1" -n "$2" get pods -l "app.kubernetes.io/name=atls-gateway,app.kubernetes.io/component=$3" \
+  uids() { "$1" -n "$2" get pods -l "app.kubernetes.io/name=atls-gateway,app.kubernetes.io/component=$3,!ztd.facis.io/probe" \
     -o jsonpath='{range .items[*]}{.metadata.uid}{"\n"}{end}' 2>/dev/null | sort | paste -sd' ' -; }
   generation() { "$1" -n "$2" get "$3" -o jsonpath='{.metadata.generation}' 2>/dev/null; }
   base_a=$(jq -r '.zoneAEgress.uids' "$BASELINE" 2>/dev/null) base_b=$(jq -r '.zoneBIngress.uids' "$BASELINE" 2>/dev/null)
@@ -314,17 +316,17 @@ check $? "no-lane-out: no policy of the zone gateways names an address or select
   "policies $(jq -r '[.[].metadata.name] | join(" ")' <<<"$policies"), addressed '$addressed', by account '$by_account', impostor $impostor_out, ingress refusals $before -> $after"
 
 # --- channel-recovers ---------------------------------------------------------------------------------------
-old=$("$cz" -n "$cns" get pods -l app.kubernetes.io/name=atls-gateway,app.kubernetes.io/component=egress -o jsonpath='{.items[*].metadata.name}')
-"$cz" -n "$cns" delete pod -l app.kubernetes.io/name=atls-gateway,app.kubernetes.io/component=egress --wait=true >/dev/null 2>&1
+old=$("$cz" -n "$cns" get pods -l "app.kubernetes.io/name=atls-gateway,app.kubernetes.io/component=egress,!ztd.facis.io/probe" -o jsonpath='{.items[*].metadata.name}')
+"$cz" -n "$cns" delete pod -l "app.kubernetes.io/name=atls-gateway,app.kubernetes.io/component=egress,!ztd.facis.io/probe" --wait=true >/dev/null 2>&1
 "$cz" -n "$cns" rollout status deploy/ztd-atls-gateway-egress --timeout=240s >/dev/null 2>&1
 t3=$(now)
 for _ in $(seq 1 60); do
   attested "$cz" "$cns" egress "$t3" | jq -e 'select(.decision == "started")' >/dev/null 2>&1 && break
-  "$cz" -n "$cns" logs -l app.kubernetes.io/name=atls-gateway,app.kubernetes.io/component=egress -c atls-gateway --tail=-1 2>/dev/null \
+  "$cz" -n "$cns" logs -l "app.kubernetes.io/name=atls-gateway,app.kubernetes.io/component=egress,!ztd.facis.io/probe" -c atls-gateway --tail=-1 2>/dev/null \
     | jq -e 'select(.decision == "started")' >/dev/null 2>&1 && break
   sleep 2
 done
-new=$("$cz" -n "$cns" get pods -l app.kubernetes.io/name=atls-gateway,app.kubernetes.io/component=egress -o jsonpath='{.items[*].metadata.name}')
+new=$("$cz" -n "$cns" get pods -l "app.kubernetes.io/name=atls-gateway,app.kubernetes.io/component=egress,!ztd.facis.io/probe" -o jsonpath='{.items[*].metadata.name}')
 n3=$(nonce)
 call ztd-connector-gateway "/echo?msg=after-cut-$n3"
 [ "$status" = 200 ] && [[ "$body" == *"after-cut-$n3"* ]] && [ -n "$new" ] && [ "$new" != "$old" ]
@@ -352,7 +354,7 @@ if [ "$direction" = b-a ]; then
   for z in a b; do
     zns=ztd-data; [ "$z" = b ] && zns=ztd-m3-b
     for role in ingress egress; do
-      got=$("$z" -n "$zns" get pods -l "app.kubernetes.io/name=atls-gateway,app.kubernetes.io/component=$role" \
+      got=$("$z" -n "$zns" get pods -l "app.kubernetes.io/name=atls-gateway,app.kubernetes.io/component=$role,!ztd.facis.io/probe" \
         -o jsonpath='{range .items[*]}{.spec.serviceAccountName}{"\n"}{end}' 2>/dev/null | sort -u | paste -sd, -)
       accounts+="zone ${z^^} $role: ${got:-none}; "
       [ "$got" = "atls-gateway-$role" ] || accounts+="(want atls-gateway-$role) "
@@ -407,7 +409,9 @@ EOF
     fi
     sleep 12   # the entry's access log is flushed on an interval
     probe_rec=$(hop_record "$n" entry_records "$t" | tail -1)
-    a -n ztd-data delete pod "ztd-$role-role-probe" --ignore-not-found --wait=false >/dev/null 2>&1
+    # Gone before the next read of the role's records: a pod with the role's labels and no gateway
+    # container would fail every read of the role's logs by label.
+    a -n ztd-data delete pod "ztd-$role-role-probe" --ignore-not-found --wait=true --timeout=120s >/dev/null 2>&1
     echo "role-isolation: $role-role pod (containers ${probe_meshed:-none}) -> zone A's ztd-edge:8443: $probe_out, entry record: ${probe_rec:-none}" >>"$EVID/calls.txt"
   }
   role_probe egress
