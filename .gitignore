@@ -41,3 +41,6 @@ kubeconfig*
 
 # The connector binary a local "go build ./services/connector" leaves behind
 /services/connector/connector
+
+# Python bytecode from the scripts
+__pycache__/
