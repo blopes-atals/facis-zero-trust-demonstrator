@@ -362,13 +362,13 @@ Short text for the Project Leader, 12 Dec 2026. Repository at candidate `0aac097
 
 **Source.** SRS ZT-01 (Table 3): "The secure service mesh SHALL protect communication between all services running for the Demonstrator."
 
-**What departs.** The per-cluster table declares ZT-01 "Not met" on the local kind cluster and on zone A and zone B: the mesh-identity proof shows the stand-ins' and the OpenBao server's calls protected, not those of every service of the demonstrator, whose own services do not run on any cluster yet. IONOS is also "Not met" (text 01).
+**What departs.** The per-cluster table declares ZT-01 "Not met" on the local kind cluster and on zone A and zone B: the mesh-identity proof shows the stand-ins' and the OpenBao server's calls protected, not those of every service of the demonstrator. Some of the demonstrator's own services run on the zones (zone A's token path slice since 7 December 2026, zone B's `ztd-m3-b` slice and its wallet), but no run shows every service protected (`docs/specifications.md` at `00faefea`). IONOS is also "Not met" (text 01).
 
 **Why.** The proof meshes its own stand-ins and OpenBao; ZT-01 is met only when a run shows every service of the demonstrator protected on that cluster.
 
 **Risk and compensating control.** The claim is limited to what was run. ZT-23 and ZT-24 are stated only for the services the proof runs: "Met" on kind by a fresh run, "Shown" on the zones by runs of 2026-10-26 on interim trust domains, not yet acceptance evidence.
 
-**Evidence.** `docs/specifications.md` ("The mesh and SPIRE on each cluster", per-cluster table); `scripts/verify-mesh-identity/README.md`; `docs/environments/osc.md` ("What has been run").
+**Evidence.** `docs/specifications.md` ("The mesh and SPIRE on each cluster", per-cluster table); `scripts/verify-mesh-identity/README.md`; `docs/environments/osc.md` ("What has been run"); `docs/evidences/token-path-zone-a-2026-12-07/README.md`, a partial fact: that slice's calls in mutual TLS and the direct call refused by the resource's sidecar, from a tree with uncommitted changes, not acceptance evidence.
 
 **Approval.** None recorded; this is a declared status, not an approved deviation. Included in the package by decision of the project lead on 10 Dec 2026 (plan record).
 
