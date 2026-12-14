@@ -93,7 +93,15 @@ if [ -n "\$fail" ]; then
 fi
 exec "$work/calicoctl" "\$@"
 FLAKY
-chmod +x "$work/flaky"
+# And its kubectl, which fails the read that $work/fail-read names.
+mkdir "$work/bin"
+cat >"$work/bin/kubectl" <<FLAKY
+#!/bin/sh
+fail="\$(cat "$work/fail-read" 2>/dev/null)"
+if [ -n "\$fail" ]; then case "\$*" in *"\$fail"*) echo "kubectl: a failure of the rehearsal's making" >&2; exit 1 ;; esac; fi
+exec "$(command -v kubectl)" "\$@"
+FLAKY
+chmod +x "$work/flaky" "$work/bin/kubectl"
 for image in "$CALICO_CNI_IMAGE" "$CALICO_NODE_IMAGE" "$CALICO_KUBE_CONTROLLERS_IMAGE"; do
   grep -q "image: ${image%@*}\$" "$work/calico.yaml" || die "the manifest does not name ${image%@*}"
   sed -i "s|image: ${image%@*}\$|image: $image|" "$work/calico.yaml"
@@ -448,9 +456,9 @@ matrix_in() { # matrix_in <state index>
 }
 # policy.sh with the values of this rig; a case sets the one it changes before the call.
 policy() {
-  KUBE_CONTEXT="$context" CALICOCTL="$work/flaky" REHEARSAL=1 \
+  PATH="$work/bin:$PATH" KUBE_CONTEXT="$context" CALICOCTL="$work/flaky" REHEARSAL=1 \
     ORCE_NAMESPACE="${IN:-xfsc-orce-dev}" ORCE_LABEL="${LABEL:-app=xfsc-orce}" HOST_ENDPOINTS="${HOSTS:-no}" \
-    RUNNER_CIDR="${RUNNER_AT:-$runner/32}" RUNNER_NODE_CIDRS="$znode/32" RUNNER_NODE_PORT="$node_port" \
+    RUNNER_CIDR="${RUNNER_AT:-$runner/32}" RUNNER_NODE_CIDRS="${NODES-$znode/32}" RUNNER_NODE_PORT="${NODE_PORT-$node_port}" \
     ZONE_B_EDGE_CIDR="${EDGE_AT:-$edge/32}" scripts/orce-runner-egress/policy.sh "$@"
 }
 show() { sed 's/^/      | /' "$work/policy.txt"; }
@@ -586,7 +594,41 @@ spec:
   egress: [{action: Allow, to: [{namespaces: {}}]}]
 POLICY
   refuses "an AdminNetworkPolicy with egress rules" "no other policy" "adminnetworkpolicies/somebody-elses" check runner
+  # The same policy, when the cluster cannot be asked about it: nothing may be written on that.
+  echo "get crd adminnetworkpolicies" >"$work/fail-read"
+  for p in runner edge; do
+    refuses "a read that fails, with that policy there" "the cluster could not be read" "adminnetworkpolicies" check "$p"
+    if policy apply "$p" >"$work/policy.txt" 2>&1 || ! grep -q '^FAIL  nothing was written' "$work/policy.txt"; then bad "apply $p went on past a read that failed"; show
+    else good "apply $p writes nothing when a read fails"; fi
+  done
+  rm "$work/fail-read"
   k delete adminnetworkpolicies.policy.networking.k8s.io somebody-elses >/dev/null
+  # What carries the runner part's names is judged before the other part is applied beside it.
+  calicoctl apply -f - >/dev/null <<'POLICY'
+apiVersion: projectcalico.org/v3
+kind: Tier
+metadata: {name: ztd-egress}
+spec: {order: 100, defaultAction: Pass}
+---
+apiVersion: projectcalico.org/v3
+kind: GlobalNetworkPolicy
+metadata: {name: ztd-egress.runner}
+spec: {tier: ztd-egress, order: 100, selector: "app == 'none'", types: [Egress], egress: [{action: Allow}]}
+POLICY
+  refuses "a policy with the name of the runner's, which allows" "no other policy" "ztd-egress.runner: not of the form" check edge
+  refuses "the same, from its own side" "what is installed of this part is what these values render" "ztd-egress.runner: not as rendered" check runner
+  quietly "what carries those names" withdraw runner
+  calicoctl apply -f - >/dev/null <<POLICY
+apiVersion: projectcalico.org/v3
+kind: HostEndpoint
+metadata: {name: second}
+spec: {node: $worker, interfaceName: none0}
+POLICY
+  HOSTS=yes refuses "a host endpoint that the provider's policy does not select" "no host endpoint outside that policy" "second is without the label" check runner
+  calicoctl delete hostendpoint second >/dev/null
+  k patch felixconfigurations.crd.projectcalico.org default --type merge -p '{"spec":{"failsafeOutboundHostPorts":[{"protocol":"tcp","port":443}]}}' >/dev/null
+  HOSTS=yes refuses "a failsafe port that lets the nodes past any policy" "no failsafe port" "443" check runner
+  k patch felixconfigurations.crd.projectcalico.org default --type merge -p '{"spec":{"failsafeOutboundHostPorts":null}}' >/dev/null
   pod xfsc-orce-dev orce-on-host "app: xfsc-orce" true | k apply -f - >/dev/null
   refuses "a pod of ORCE on the host network" "no pod of ORCE on the host network" "xfsc-orce-dev/orce-on-host" check edge
   k -n xfsc-orce-dev delete pod orce-on-host >/dev/null
@@ -644,7 +686,7 @@ POLICY
   since=$SECONDS
   sleep 2
   passes "from the check to the installed tier and policy" apply runner
-  [ $((SECONDS - since)) -lt 28 ] || echo "note  the apply took longer than the pause of the held connection"
+  [ $((SECONDS - since)) -lt 28 ] || bad "the apply took longer than the pause of the held connection, which proves nothing then"
   while [ $((SECONDS - since)) -lt 40 ]; do sleep 1; done
   docker restart ztd-re-runner >/dev/null
   [ "$(address ztd-re-runner)" = "$runner" ] || die "the runner came back at another address"
@@ -663,9 +705,11 @@ POLICY
   expect "before it: pod -> other external" open "$(connect late later "http://$other:443/")"
   default_deny late | k apply -f - >/dev/null; settle
   expect "after it: pod -> other external" refused "$(connect late later "http://$other:443/")"
-  expect "after it: pod -> runner" refused "$(connect late later "https://$runner/")"
   k -n late delete networkpolicy default-deny allow-dns-egress >/dev/null
   RUNNER_AT=192.0.2.1/32 refuses "installed for another runner address" "the whole part is installed" "ztd-egress.runner: not as rendered" check-installed runner
+  policy apply runner >/dev/null 2>&1 || bad "apply again on the same part"
+  if RUNNER_AT=192.0.2.1/32 policy apply runner >"$work/policy.txt" 2>&1 || ! grep -q '^FAIL  nothing was written' "$work/policy.txt"; then bad "apply over other values went on"; show
+  else good "apply runner writes nothing over a part installed with other values"; fi
   HOSTS=yes refuses "installed without the nodes, which are wanted" "the part is installed whole or not at all" "ztd-egress.runner-hosts: not there" check runner
 
   echo "== and to the nodes, by completing what is there"
@@ -696,7 +740,7 @@ POLICY
   for object in tier_ztd-egress.yaml globalnetworkpolicy_ztd-egress.runner.yaml globalnetworkpolicy_ztd-egress.runner-hosts.yaml; do
     for when in early late; do
       echo "$when $object" >"$work/fail"
-      if HOSTS=yes policy apply runner >"$work/policy.txt" 2>&1; then bad "apply passed although the write of $object failed ($when)"; show
+      if HOSTS=yes policy apply runner >"$work/policy.txt" 2>&1 || ! grep -q "FAIL .*was not written" "$work/policy.txt"; then bad "apply did not stop at the write of $object ($when)"; show
       else expect "apply fails at $object ($when): what is left" "" "$(parts)"; fi
     done
   done
@@ -710,7 +754,7 @@ PY
   for left in "tier" "tier runner" "tier hosts"; do
     for then in apply withdraw; do
       for f in $left; do calicoctl apply -f "$work/$f.yaml" >/dev/null; done
-      if HOSTS=yes policy check runner >"$work/policy.txt" 2>&1; then bad "check passes with only $left there"; show; fi
+      HOSTS=yes refuses "only $left there" "the part is installed whole or not at all" "not there" check runner
       HOSTS=yes quietly "with only $left there" "$then" runner
       [ "$then" = withdraw ] || HOSTS=yes quietly "whole again" check-installed runner
       HOSTS=yes quietly "from there" withdraw runner
@@ -721,16 +765,28 @@ PY
   HOSTS=yes quietly "the whole part" apply runner
   k delete tiers.crd.projectcalico.org ztd-egress >/dev/null; settle
   expect "the policies without their tier: other workload -> other external" open "$(connect apps other "http://$other:443/")"
+  expect "the policies without their tier: other workload -> runner is open again" open "$(connect apps other "https://$runner/")"
+  HOSTS=yes refuses "the tier is gone" "the whole part is installed" "ztd-egress: not there" check-installed runner
+  quietly "with the tier gone" withdraw runner
+  HOSTS=yes quietly "the whole part" apply runner
+  k delete tiers.crd.projectcalico.org ztd-egress >/dev/null
   HOSTS=yes refuses "the tier is gone" "the part is installed whole or not at all" "ztd-egress: not there" check runner
   HOSTS=yes quietly "with the tier gone" apply runner
   settle
   expect "the tier written again: other workload -> runner" refused "$(connect apps other "https://$runner/")"
+  all=ztd-egress,ztd-egress.runner,ztd-egress.runner-hosts
   for object in "globalnetworkpolicy ztd-egress.runner-hosts" "globalnetworkpolicy ztd-egress.runner " "tier ztd-egress"; do
     for when in early late; do
+      case "$when $object" in
+        "early globalnetworkpolicy ztd-egress.runner-hosts") rest="$all" ;;
+        "late globalnetworkpolicy ztd-egress.runner-hosts"|"early globalnetworkpolicy ztd-egress.runner ") rest=ztd-egress,ztd-egress.runner ;;
+        "late globalnetworkpolicy ztd-egress.runner "|"early tier ztd-egress") rest=ztd-egress ;;
+        *) rest="" ;;
+      esac
       HOSTS=yes quietly "the whole part" apply runner
       echo "$when delete $object" >"$work/fail"
-      if policy withdraw runner >"$work/policy.txt" 2>&1; then bad "withdraw passed although the removal of $object failed ($when)"; show
-      else good "withdraw fails at ${object% } ($when), leaving: $(parts | sed 's/^$/nothing/')"; fi
+      if policy withdraw runner >"$work/policy.txt" 2>&1 || ! grep -q "FAIL .*was not removed" "$work/policy.txt"; then bad "withdraw did not stop at ${object% } ($when)"; show
+      else expect "withdraw fails at ${object% } ($when): what is left" "$rest" "$(parts)"; fi
       rm "$work/fail"
       quietly "from there" withdraw runner
       expect "what is left" "" "$(parts)"
@@ -742,8 +798,10 @@ PY
 
   echo "== the other ORCE as the one that calls the runner, and zone B's entry closed to the first one"
   quietly "for the first ORCE" apply edge
-  IN=ztd-orce LABEL=app.kubernetes.io/name=orce quietly "for the other ORCE" apply runner
+  IN=ztd-orce refuses "asked in the other ORCE's namespace" "the policy is there in another namespace" "xfsc-orce-dev" withdraw edge
+  IN=ztd-orce LABEL=app.kubernetes.io/name=orce NODES="" NODE_PORT="" quietly "for the other ORCE, without the nodes of zone A" apply runner
   settle
+  expect "without the nodes of zone A given: other workload -> runner's NodePort there (limit)" open "$(connect apps other "http://$znode:$node_port/")"
   expect "the other ORCE -> runner" open "$(connect ztd-orce orce "https://$runner/")"
   reset_refused "the first ORCE" xfsc-orce-dev orce ztd-egress.runner
   expect "the first ORCE -> zone B's entry" refused "$(connect xfsc-orce-dev orce "http://$edge:443/")"

@@ -31,15 +31,19 @@ export RUNNER_CIDR=<address>/32 HOST_ENDPOINTS=yes                         # run
 export RUNNER_NODE_CIDRS="<zone A node>/32 ..." RUNNER_NODE_PORT=<port>    # runner, the NodePort path
 export ZONE_B_EDGE_CIDR=<address>/32                                       # edge
 export CALICOCTL=<path>                                                    # runner: calicoctl at the cluster's Calico version
-scripts/orce-runner-egress/policy.sh check runner                          # no line may say FAIL
+scripts/orce-runner-egress/policy.sh check runner                          # must exit 0, with no line that says FAIL
 scripts/orce-runner-egress/policy.sh apply runner                          # after review
 ```
 
 The checks refuse what they do not know: another tier, another policy that Calico enforces on egress.
 One provider policy is known, `cluster-node-firewall`, and not by its name alone: it must be in the default
-tier, select exactly `role == 'hostendpoint'`, have only `Allow` rules for egress and no field the check
-does not judge, and no pod or pod template in the cluster may carry that label. The check prints what it
-accepted. A documentation or private address is refused, so a clean check has judged the real one.
+tier, select exactly `role == 'hostendpoint'` and have only `Allow` rules for egress, and no pod or built-in
+workload in the cluster may carry that label. Its order, ingress rules and `applyOnForward` may be anything,
+since it then governs the nodes alone; any other field is refused. The check prints what it accepted. A
+documentation or private address is refused; that a public one is the right one, only the operator knows.
+
+Take `calicoctl` from the project's release for the cluster's version and compare its checksum before use
+(`CALICOCTL_SHA256` in `scripts/tools/pins.env` for v3.30.7): it gets the administrator's credentials.
 
 `scripts/verify-orce-runner-egress/verify.sh` rehearses all of this on a throwaway kind cluster.
 
@@ -59,17 +63,20 @@ no partial state opens or cuts anything else.
 |---|---|
 | its public address, from a pod | `ztd-egress.runner` |
 | its NodePort on zone A's nodes, from a pod | the same, when `RUNNER_NODE_CIDRS` and `RUNNER_NODE_PORT` are given |
-| both, from a node or a host-network pod | `ztd-egress.runner-hosts`, with `HOST_ENDPOINTS=yes`; it needs every node registered as a host endpoint with `role=hostendpoint`, which `check` reads |
+| both, from a node or a host-network pod | `ztd-egress.runner-hosts`, with `HOST_ENDPOINTS=yes`; it needs every node registered as a host endpoint with `role=hostendpoint`, on the interface the node leaves through. `check` reads the first and prints the interfaces |
 | a connection opened before | nothing: restart the runner after applying, and each client has to connect again |
 
 The cluster must let its administrator create a `Tier` and leave it alone: a provider that reconciles
 Calico's objects could remove it. Without the tier Calico ignores its policies, and the runner is open
-again; `check-installed` says so.
+again. Nothing watches for that: run `check-installed runner` before each demonstration and after any upgrade
+of the cluster.
 
 ### Limits
 
-- A pod with ORCE's label in ORCE's namespace is ORCE to this policy. `check` lists who can create or
-  relabel pods there. A pod that can make ORCE itself call the runner is not refused either.
+- A pod with ORCE's label in ORCE's namespace is ORCE to this policy, and so is whoever can run a command in
+  ORCE's pod. `check` lists who can do either, or take the right to. A pod that can make ORCE itself call
+  the runner is not refused either.
+- Only IPv4 is refused. A runner that also had an IPv6 address would stay reachable there.
 - Only the addresses given are refused. If the balancer or a node of zone A changes address, withdraw and
   apply again.
 - The refusal says nothing about the steps behind the runner. That ORCE's two resets reach the services, and
@@ -92,6 +99,8 @@ the cluster, the feed bridge among them, stay open. It selects no other pod.
 - It closes the address for everything in ORCE. If something there must still call zone B's entry (the TRAIN
   publisher's `TSPA_URL`, for one), that stops working: confirm it before applying.
 - The other ORCE of the cluster still reaches the address, as every other pod does.
+- A pod of ORCE that were given the label `role=hostendpoint` would get the provider's `Allow`, and with it the
+  address. `check` finds the label on pods and on built-in workloads, when it is run.
 - A connection opened before the policy stays open. Restart ORCE after applying it, so that none is left.
 - Only the one address is closed. Zone B's other addresses, a new address of the entry, and a pod or
   proxy that forwards to it for ORCE are not.
