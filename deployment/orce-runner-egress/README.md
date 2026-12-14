@@ -118,6 +118,9 @@ kubectl --context "$KUBE_CONTEXT" -n "$ORCE_NAMESPACE" delete networkpolicy xfsc
   check again whenever an egress policy is added.
 - It closes the address for everything in ORCE. If something there must still call zone B's entry (the TRAIN
   publisher's `TSPA_URL`, for one), that stops working: confirm it before applying.
+- A Calico `NetworkSet` that names the address and carries the label `projectcalico.org/orchestrator=k8s`, in
+  any namespace, reopens it: Calico takes it for a pod. Whoever may write that object can do so, and
+  `check-edge` does not read it.
 - The other ORCE of the cluster still reaches the address, as every other pod does.
 - A connection opened before the policy stays open. Restart ORCE after applying it, so that none is left.
 - Only the one address is closed. Zone B's other addresses, a new address of the entry, and a pod or

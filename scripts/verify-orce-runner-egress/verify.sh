@@ -496,6 +496,9 @@ spec: {nets: ["$edge/32"]}
 POLICY
   settle
   expect "with a Calico NetworkSet that holds the address in some namespace, ORCE -> zone B's entry" refused "$(connect xfsc-orce-dev orce "http://$edge:443/")"
+  # With the label Calico gives the pods themselves, it is taken in: whoever may write that object can reopen the address.
+  k -n apps label networksets.crd.projectcalico.org names-the-entry projectcalico.org/orchestrator=k8s >/dev/null; settle
+  expect "the same NetworkSet with the label Calico gives pods (limit), ORCE -> zone B's entry" open "$(connect xfsc-orce-dev orce "http://$edge:443/")"
   calicoctl delete networkset names-the-entry --namespace=apps >/dev/null; settle
 
   calicoctl apply -f "$work/deny.yaml" >/dev/null; settle
