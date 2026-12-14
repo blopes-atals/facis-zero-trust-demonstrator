@@ -7,7 +7,8 @@
 # default tier selects. With the deny alone, every pod that has no egress policy today would lose all
 # its egress, DNS included. The second policy gives exactly those pods their egress back, after the
 # Kubernetes NetworkPolicies (order 1000), and leaves out the namespaces whose own default deny it
-# would cancel. ORCE is selected by neither: its egress stays as it is.
+# would cancel. ORCE is selected by neither: its egress stays as it is, the policy that closes zone
+# B's entry to it (zone-b-edge.yaml) included, when that one is rendered for the same ORCE.
 #
 # The order in this file is the order to apply in: the allow first, so no pod is without egress in
 # between. Remove in the reverse order.

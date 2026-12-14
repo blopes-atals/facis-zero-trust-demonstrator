@@ -1,38 +1,55 @@
 #!/usr/bin/env bash
-# The egress policy that leaves the scenario-hook runner's public address to ORCE
-# (deployment/orce-runner-egress). Writes nothing to a cluster:
+# The egress policies around ORCE (deployment/orce-runner-egress): the two that leave the scenario-hook
+# runner's public address to ORCE, and the one that closes zone B's public entry to ORCE. Writes nothing
+# to a cluster:
 #
-#   policy.sh render   prints the two GlobalNetworkPolicies with the values below filled in
-#   policy.sh check    reads the cluster and says whether they fit it: ORCE is found by its labels,
-#                      no egress policy there would be cancelled and no pod cut off, now or later (the
-#                      policies are judged, not only the pods that run), no other policy Calico
-#                      enforces on egress could change the result, and the two policies, when already
-#                      installed, are the ones these values render. Exit 1 when one does not hold.
+#   policy.sh render       prints the two GlobalNetworkPolicies with the values below filled in
+#   policy.sh check        reads the cluster and says whether they fit it: ORCE is found by its labels,
+#                          no egress policy there would be cancelled and no pod cut off, now or later (the
+#                          policies are judged, not only the pods that run), no other policy Calico
+#                          enforces on egress could change the result, and the two policies, when already
+#                          installed, are the ones these values render. Exit 1 when one does not hold.
+#   policy.sh render-edge  prints the NetworkPolicy that closes zone B's entry to ORCE
+#   policy.sh check-edge   reads the cluster and says whether that one holds there: ORCE is found by its
+#                          labels, no other egress policy selects its pods or could select later ones, the
+#                          runner's policies, when installed, leave the same ORCE out, and the policy is
+#                          the one these values render. Exit 1 likewise. Without ZONE_B_EDGE_CIDR it is
+#                          the check before applying; with it, the policy must be installed.
 #
 # Values, all from the environment:
 #   RUNNER_CIDR          the runner's public IPv4 address as a /32; never commit it. check needs it only
 #                        once the policies are installed, to compare them
-#   ORCE_NAMESPACE       the namespace of the ORCE that calls the runner
-#   ORCE_LABEL           the label its pods carry, key=value
+#   ZONE_B_EDGE_CIDR     the address of zone B's public entry, likewise, for render-edge and check-edge
+#   ORCE_NAMESPACE       the namespace of ORCE; the same for all four commands
+#   ORCE_LABEL           the label its pods carry, key=value; the same for all four
 #   ISOLATED_NAMESPACES  optional, space-separated: further namespaces whose own egress default deny
-#                        must keep holding (check names them)
-#   KUBE_CONTEXT         the kubectl context (check); required, no default
-# Needs python3, and kubectl for check.
+#                        must keep holding (check names them); render and check only
+#   KUBE_CONTEXT         the kubectl context (check, check-edge); required, no default
+# Needs python3, and kubectl for the checks.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 die() { echo "policy.sh: $*" >&2; exit 2; }
 
 mode="${1:-}"
-case "$mode" in render|check) ;; *) die "usage: policy.sh render|check" ;; esac
-: "${ORCE_NAMESPACE:?the namespace of the ORCE that calls the runner}"
+case "$mode" in render|check|render-edge|check-edge) ;; *) die "usage: policy.sh render|check|render-edge|check-edge" ;; esac
+: "${ORCE_NAMESPACE:?the namespace of ORCE}"
 : "${ORCE_LABEL:?the label of its pods, key=value}"
 export ORCE_NAMESPACE ORCE_LABEL ISOLATED_NAMESPACES="${ISOLATED_NAMESPACES:-}"
 
-if [ "$mode" = render ]; then
-  : "${RUNNER_CIDR:?the address of the runner as a /32}"
-  export RUNNER_CIDR
-  exec python3 -I - "$root/deployment/orce-runner-egress/policy.yaml" <<'PY'
+if [ "$mode" = render ] || [ "$mode" = render-edge ]; then
+  if [ "$mode" = render ]; then
+    : "${RUNNER_CIDR:?the address of the runner as a /32}"
+    address=RUNNER_CIDR template=policy.yaml
+  else
+    : "${ZONE_B_EDGE_CIDR:?the address of the zone B entry as a /32}"
+    address=ZONE_B_EDGE_CIDR template=zone-b-edge.yaml
+  fi
+  RUNNER_CIDR="${RUNNER_CIDR:-}" ZONE_B_EDGE_CIDR="${ZONE_B_EDGE_CIDR:-}"
+  # ORCE must reach the runner: the same address in both is a mix-up.
+  [ "${RUNNER_CIDR%%/*}" != "${ZONE_B_EDGE_CIDR%%/*}" ] || die "RUNNER_CIDR and ZONE_B_EDGE_CIDR are the same address"
+  export RUNNER_CIDR ZONE_B_EDGE_CIDR
+  exec python3 -I - "$root/deployment/orce-runner-egress/$template" "$address" <<'PY'
 import ipaddress, os, re, sys
 
 def stop(why):
@@ -47,17 +64,18 @@ namespaces = os.environ["ISOLATED_NAMESPACES"].split()
 for ns in [os.environ["ORCE_NAMESPACE"], *namespaces]:
     if not name.fullmatch(ns):
         stop(f"not a namespace name: {ns}")
+address = sys.argv[2]
 try:
-    net = ipaddress.IPv4Network(os.environ["RUNNER_CIDR"])
+    net = ipaddress.IPv4Network(os.environ[address])
 except ValueError:
-    stop("RUNNER_CIDR is not an IPv4 network")
-if net.prefixlen != 32 or "/" not in os.environ["RUNNER_CIDR"]:
-    stop("RUNNER_CIDR must be one address, written as a /32")
+    stop(f"{address} is not an IPv4 network")
+if net.prefixlen != 32 or os.environ[address] != str(net):
+    stop(f"{address} must be one address, written as a /32")
 text = open(sys.argv[1]).read()
 extra = ""
 if namespaces:
     extra = " && kubernetes.io/metadata.name not in {" + ", ".join(f"'{n}'" for n in namespaces) + "}"
-for mark, filled in {"@RUNNER_CIDR@": str(net), "@ORCE_NAMESPACE@": os.environ["ORCE_NAMESPACE"],
+for mark, filled in {f"@{address}@": str(net), "@ORCE_NAMESPACE@": os.environ["ORCE_NAMESPACE"],
                      "@ORCE_LABEL_KEY@": key, "@ORCE_LABEL_VALUE@": value,
                      "@ISOLATED_NAMESPACES@": extra}.items():
     text = text.replace(mark, filled)
@@ -70,9 +88,15 @@ fi
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 k() { kubectl --context "$KUBE_CONTEXT" "$@"; }
-# What these values render; without the runner's address, a documentation address stands in for it.
-RUNNER_CIDR="${RUNNER_CIDR:-192.0.2.1/32}" "$root/scripts/orce-runner-egress/policy.sh" render >"$work/render.yaml"
-export RUNNER_GIVEN="${RUNNER_CIDR:+yes}"
+# What these values render; without the address, a documentation address stands in for it.
+if [ "$mode" = check ]; then
+  RUNNER_CIDR="${RUNNER_CIDR:-192.0.2.1/32}" "$root/scripts/orce-runner-egress/policy.sh" render >"$work/render.yaml"
+  export RUNNER_GIVEN="${RUNNER_CIDR:+yes}"
+else
+  ZONE_B_EDGE_CIDR="${ZONE_B_EDGE_CIDR:-192.0.2.1/32}" "$root/scripts/orce-runner-egress/policy.sh" render-edge >"$work/render.yaml"
+  k create --dry-run=client -o json -f "$work/render.yaml" >"$work/edge.json"
+  export EDGE_GIVEN="${ZONE_B_EDGE_CIDR:+yes}"
+fi
 k get namespaces -o json >"$work/namespaces.json"
 k get pods -A -o json >"$work/pods.json"
 k get networkpolicies.networking.k8s.io -A -o json >"$work/networkpolicies.json"
@@ -87,6 +111,95 @@ for kind in adminnetworkpolicies baselineadminnetworkpolicies; do
   if [ -n "$crd" ]; then k get "$kind.policy.networking.k8s.io" -o json >"$work/$kind.json"
   else echo '{"items": []}' >"$work/$kind.json"; fi
 done
+
+if [ "$mode" = check-edge ]; then
+  python3 -I - "$work" <<'PY'
+import json, os, sys
+
+def load(name):
+    return json.load(open(f"{sys.argv[1]}/{name}.json"))
+
+orce_ns = os.environ["ORCE_NAMESPACE"]
+orce_key, _, orce_value = os.environ["ORCE_LABEL"].partition("=")
+wanted = load("edge")
+
+def selects(selector, labels):
+    if any(labels.get(k) != v for k, v in (selector.get("matchLabels") or {}).items()):
+        return False
+    for e in selector.get("matchExpressions") or []:
+        has, value, values = e["key"] in labels, labels.get(e["key"]), e.get("values") or []
+        if not {"In": has and value in values, "NotIn": value not in values,
+                "Exists": has, "DoesNotExist": not has}[e["operator"]]:
+            return False
+    return True
+
+# Whether a pod that carries ORCE's label, whatever others its next version brings, could be selected:
+# only what the selector asks of that label itself can rule it out.
+def could_select(selector):
+    of_orce = {orce_key: orce_value}
+    return selects({"matchLabels": {k: v for k, v in (selector.get("matchLabels") or {}).items() if k == orce_key},
+                    "matchExpressions": [e for e in selector.get("matchExpressions") or [] if e["key"] == orce_key]}, of_orce)
+
+orce, host, labels = [], [], []
+for pod in load("pods")["items"]:
+    meta = pod["metadata"]
+    if pod.get("status", {}).get("phase") in ("Succeeded", "Failed"):
+        continue
+    if meta["namespace"] == orce_ns and (meta.get("labels") or {}).get(orce_key) == orce_value:
+        (host if pod["spec"].get("hostNetwork") else orce).append(f"{orce_ns}/{meta['name']}")
+        labels.append(meta["labels"])
+
+adding, installed = [], None
+for p in load("networkpolicies")["items"]:
+    meta, spec = p["metadata"], p["spec"]
+    if meta["namespace"] != orce_ns:
+        continue
+    if meta["name"] == wanted["metadata"]["name"]:
+        installed = spec
+    elif "Egress" in (spec.get("policyTypes") or []):
+        selector = spec.get("podSelector") or {}
+        if any(selects(selector, l) for l in labels):
+            adding.append(f"{meta['name']}: selects them now")
+        elif could_select(selector):
+            adding.append(f"{meta['name']}: could select ORCE's later pods, by labels that are not ORCE_LABEL")
+
+# The runner's policies leave one ORCE out, by exactly this selector (policy.yaml).
+left_out = f"projectcalico.org/orchestrator == 'k8s' && !(projectcalico.org/namespace == '{orce_ns}' && {orce_key} == '{orce_value}')"
+others, reopening = [], []
+for p in load("global")["items"] + load("calico")["items"]:
+    meta, spec = p["metadata"], p["spec"]
+    name = meta["name"].removeprefix("default.")
+    if "namespace" not in meta and name in ("ztd-runner-egress-rest", "ztd-runner-egress-deny"):
+        if spec.get("selector") != left_out:
+            reopening.append(name)
+    elif "Egress" in (spec.get("types") or (["Egress"] if spec.get("egress") else [])):
+        others.append(f"{meta.get('namespace', '(global)')}/{name} order={spec.get('order')} tier={spec.get('tier', 'default')}")
+for kind in ("adminnetworkpolicies", "baselineadminnetworkpolicies"):
+    others += [f"{kind}/{p['metadata']['name']}" for p in load(kind)["items"] if p["spec"].get("egress")]
+
+failed = False
+def line(ok, text, found=()):
+    global failed
+    failed |= not ok
+    print(("ok    " if ok else "FAIL  ") + text + "".join(f"\n      {f}" for f in found))
+
+line(bool(orce), f"ORCE's pods, by namespace and label: {', '.join(orce) or 'none found'}")
+line(not host, "no pod of ORCE on the host network, where the policy would not hold", host)
+line(not adding, "no other egress policy for ORCE's pods: what it allows would add to this one, and this one would cancel what it denies", sorted(adding))
+line(not reopening, "the runner's policies, where installed, leave this ORCE out", sorted(reopening))
+line(not others, "no other policy that Calico enforces on egress", others)
+if installed is None and os.environ["EDGE_GIVEN"]:
+    line(False, "the policy is installed: its address was given, and it is not there")
+elif installed is None:
+    print("note  the policy is not installed")
+elif not os.environ["EDGE_GIVEN"]:
+    line(False, "the installed policy is the one these values render", ["ZONE_B_EDGE_CIDR is needed to compare it"])
+else:
+    line(installed == wanted["spec"], "the installed policy is the one these values render")
+sys.exit(1 if failed else 0)
+PY
+  exit
+fi
 
 python3 -I - "$work" <<'PY'
 import json, os, re, sys

@@ -1,9 +1,22 @@
-# Egress to the scenario-hook runner: ORCE only
+# Egress around ORCE: the runner for ORCE only, zone B's entry closed to ORCE
+
+Two independent parts, each with its own commands, for the cluster ORCE runs on. **Both are proposed and
+rehearsed on kind, and applied to no cluster.**
+
+| Part | File | Written with |
+|---|---|---|
+| [The runner's address, for ORCE only](#the-runner-for-orce-only) | `policy.yaml`, two Calico `GlobalNetworkPolicy` objects | `calicoctl` |
+| [Zone B's public entry, closed to ORCE](#zone-bs-entry-closed-to-orce) | `zone-b-edge.yaml`, one Kubernetes NetworkPolicy | `kubectl` |
+
+They can be applied and removed in either order, or one without the other, **as long as both are
+rendered with the same `ORCE_NAMESPACE` and `ORCE_LABEL`** ([Together](#together)).
+
+## The runner, for ORCE only
 
 The runner on zone A admits ORCE by its source address ([Scenario-hook runner](../../docs/scenario-hooks.md#access)),
 and every pod of the IONOS cluster leaves through the same address. These two Calico
 `GlobalNetworkPolicy` objects refuse the runner's address to every pod of that cluster except ORCE's,
-before the address translation. **Proposed: not applied to any cluster.**
+before the address translation.
 
 | Policy | Order | Selects | Does |
 |---|---|---|---|
@@ -17,7 +30,7 @@ policy, the cluster DNS included; an allow for every pod would in turn cancel th
 plane namespaces. The proof shows both. ORCE's pods are selected by neither policy, so ORCE keeps
 exactly the egress it has, its own NetworkPolicies included.
 
-## Use
+### Use
 
 The runner's address is given at install and never committed. `KUBE_CONTEXT` has no default, and every
 command names it, so the write goes to the cluster that was checked.
@@ -46,9 +59,7 @@ calicoctl --context="$KUBE_CONTEXT" delete globalnetworkpolicy ztd-runner-egress
 calicoctl --context="$KUBE_CONTEXT" delete globalnetworkpolicy ztd-runner-egress-rest
 ```
 
-`scripts/verify-orce-runner-egress/verify.sh` rehearses the policies on a throwaway kind cluster.
-
-## Limits
+### Limits
 
 - Host-network pods and the node itself are not refused: no workload policy selects them. `check` lists
   the pods.
@@ -66,3 +77,69 @@ calicoctl --context="$KUBE_CONTEXT" delete globalnetworkpolicy ztd-runner-egress
   namespace has the same effect.
 - `check` refuses a namespace where an egress policy selects only some of the pods, named or not: one of
   its halves would change. It needs a default deny for the whole namespace first.
+
+## Zone B's entry, closed to ORCE
+
+ORCE reaches zone B through the runner's steps only, never by calling zone B's public entry. The
+NetworkPolicy `xfsc-orce-no-zone-b-edge` selects ORCE's pods and allows every destination except that
+one address: the runner, the rest of the Internet, the cluster DNS, the Kubernetes API and the Services
+of the cluster, the feed bridge among them, stay open. It selects no other pod.
+
+The IONOS cluster has two ORCEs: the one in `xfsc-orce-dev` (`app=xfsc-orce`), which the block is proposed
+for, and the one of `deployment/helm/orce` in `ztd-orce` (`app.kubernetes.io/name=orce`), which would need
+its own.
+
+### Use
+
+The address is given at install and never committed, as the runner's.
+
+```bash
+export ORCE_NAMESPACE=<namespace> ORCE_LABEL=<key>=<value> KUBE_CONTEXT=<context>
+scripts/orce-runner-egress/policy.sh check-edge            # read-only, without the address; no line may say FAIL
+out="$(mktemp -d)"                                         # outside the repository: the file holds the address
+ZONE_B_EDGE_CIDR=<address>/32 scripts/orce-runner-egress/policy.sh render-edge > "$out/zone-b-edge.yaml"
+kubectl --context "$KUBE_CONTEXT" apply --dry-run=server -f "$out/zone-b-edge.yaml"
+kubectl --context "$KUBE_CONTEXT" apply -f "$out/zone-b-edge.yaml"     # after review
+ZONE_B_EDGE_CIDR=<address>/32 scripts/orce-runner-egress/policy.sh check-edge    # fails unless this very policy is installed
+```
+
+Roll back:
+
+```bash
+kubectl --context "$KUBE_CONTEXT" -n "$ORCE_NAMESPACE" delete networkpolicy xfsc-orce-no-zone-b-edge
+```
+
+### Limits
+
+- NetworkPolicies add up, and none can refuse what another allows: any other egress policy that selects
+  ORCE's pods and allows the address reopens it. The reverse holds too: this policy allows so much that it
+  cancels a default deny, or any narrower egress, that ORCE's pods had. `check-edge` refuses on any other
+  egress policy that selects them, or could select their next version; resolve that one first. Run the
+  check again whenever an egress policy is added.
+- It closes the address for everything in ORCE. If something there must still call zone B's entry (the TRAIN
+  publisher's `TSPA_URL`, for one), that stops working: confirm it before applying.
+- The other ORCE of the cluster still reaches the address, as every other pod does.
+- A connection opened before the policy stays open. Restart ORCE after applying it, so that none is left.
+- Only the one address is closed. Zone B's other addresses, a new address of the entry, and a pod or
+  proxy that forwards to it for ORCE are not.
+- Outside the cluster, only IPv4 destinations stay allowed. On a cluster with IPv6 egress, ORCE loses it.
+- A pod of ORCE on the host network is not refused (`check-edge` fails on one).
+- Rehearsed without Istio ambient and without WireGuard, which the IONOS cluster runs: the checks there
+  decide.
+
+## Together
+
+Calico reads the three in one order: the runner's deny (100), the Kubernetes NetworkPolicies (1000), the
+allow for the rest (2000). A connection that a NetworkPolicy does not allow is not refused there: it goes
+on to the next policy that selects the pod, and is dropped only when none allows it. So, on a pod that
+all three select:
+
+- the deny comes first: the NetworkPolicy's wide allow does not reopen the runner;
+- the allow comes last and **does** reopen zone B's entry.
+
+The runner's policies leave ORCE's pods out, so with the same ORCE in both renders no pod is selected by
+all three. With a different one the block is void, and `check` and `check-edge` each refuse it. If the
+ORCE that calls the runner is ever another than the one closed to zone B, the allow has to leave both
+out first: that form is not written here.
+
+`scripts/verify-orce-runner-egress/verify.sh` rehearses all of this on a throwaway kind cluster.
