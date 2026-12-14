@@ -153,15 +153,17 @@ remove() { # remove <kind/name>
 }
 
 withdraw() {
-  local i object found others
+  local i object found others had=""
   for ((i = ${#objects[@]} - 1; i >= 0; i--)); do
     object="${objects[$i]}"
     found="$(there "$object")" || { echo "FAIL  $object could not be read: nothing more was removed; run withdraw again"; return 1; }
     [ -n "$found" ] || { echo "note  $object is not there"; continue; }
     if [ "$object" = tier/ztd-egress ]; then
-      others="$(k get globalnetworkpolicies.crd.projectcalico.org,networkpolicies.crd.projectcalico.org -A -o jsonpath='{range .items[?(@.spec.tier=="ztd-egress")]}{.metadata.name} {end}')" || return 1
+      others="$(k get globalnetworkpolicies.crd.projectcalico.org,networkpolicies.crd.projectcalico.org -A -o jsonpath='{range .items[?(@.spec.tier=="ztd-egress")]}{.metadata.name} {end}')" ||
+        { echo "FAIL  what else the tier holds could not be read, so it stays: run withdraw again"; return 1; }
       [ -z "$others" ] || { echo "FAIL  the tier holds policies that are not of this part, and stays: $others"; return 1; }
     fi
+    had=1
     remove "$object" || { echo "FAIL  $object was not removed; what is left refuses the same or less. Run withdraw again"; return 1; }
     echo "ok    $object removed"
   done
@@ -169,7 +171,10 @@ withdraw() {
     found="$(there "$object")" && [ -z "$found" ] || { echo "FAIL  $object is still there or could not be read"; return 1; }
   done
   found="$(elsewhere)" || { echo "FAIL  the other namespaces could not be read"; return 1; }
-  [ -z "$found" ] || { echo "FAIL  the policy is there in another namespace, for another ORCE: $found"; return 1; }
+  if [ -n "$found" ]; then
+    [ -n "$had" ] || { echo "FAIL  there was nothing to remove here, but the policy is there in another namespace, for another ORCE: $found"; return 1; }
+    echo "note  the policy stays in another namespace, for another ORCE: $found"
+  fi
   echo "ok    nothing of this part is left"
 }
 
@@ -208,6 +213,7 @@ check() { # check <before|apply|installed>
     else echo '{"items": []}' >"$work/$kind.json"; fi
   done
   if [ "$part" = runner ]; then
+    fetch agent -n kube-system get daemonset calico-node || return 1
     # Calico's agent has to be allowed to read tiers, or it would never enforce this one.
     account="$(k -n kube-system get daemonset calico-node -o jsonpath='{.spec.template.spec.serviceAccountName}')" ||
       { echo "FAIL  the cluster could not be read (kube-system/calico-node)"; return 1; }
@@ -247,7 +253,7 @@ def bare(value):
     return value
 
 # --- ORCE's pods -------------------------------------------------------------------------------------
-orce, orce_host, host, labels = [], [], [], []
+orce, orce_host, host, labels, accounts = [], [], [], [], set()
 for pod in items("pods"):
     meta, name = pod["metadata"], f"{pod['metadata']['namespace']}/{pod['metadata']['name']}"
     if pod.get("status", {}).get("phase") in ("Succeeded", "Failed"):
@@ -259,6 +265,7 @@ for pod in items("pods"):
     if is_orce:
         (orce_host if on_host else orce).append(name)
         labels.append(meta["labels"])
+        accounts.add(pod["spec"].get("serviceAccountName", "default"))
 line(bool(orce), f"ORCE's pods, by namespace and label: {', '.join(orce) or 'none found'}")
 line(not orce_host, "no pod of ORCE on the host network, where it is not told from the node", orce_host)
 
@@ -283,7 +290,7 @@ for w in items("workloads"):
 def why_not_the_firewall(spec):
     """Why a policy named cluster-node-firewall is not the provider's one for the nodes alone; None when it is."""
     spec = bare(spec)
-    extra = set(spec) - {"order", "tier", "selector", "types", "ingress", "egress", "applyOnForward"}
+    extra = set(spec) - {"order", "tier", "selector", "types", "ingress", "egress"}
     if extra:
         return f"it has fields this check does not judge: {', '.join(sorted(extra))}"
     if spec.get("tier", "default") != "default":
@@ -367,9 +374,12 @@ if part == "runner":
                            if labels_of(e).get(ROLE[0]) != ROLE[1])
         line(not bare_ones, "no host endpoint outside that policy", bare_ones)
         # Traffic to a failsafe port leaves a node before any policy is read.
-        ports = {443, int(env["RUNNER_NODE_PORT"] or 443)}
-        safe = sorted({str(p["port"]) for f in items("felix") for p in f["spec"].get("failsafeOutboundHostPorts") or [] if p.get("port") in ports})
-        line(not safe, "no failsafe port of Calico's that the runner answers on", safe)
+        # Calico's own are the control plane's; any other could be the runner's.
+        usual = {53, 67, 179, 2379, 2380, 5473, 6443, 6666, 6667}
+        safe = sorted({str(p.get("port")) for f in items("felix") for p in f["spec"].get("failsafeOutboundHostPorts") or [] if p.get("port") not in usual}
+                      | {v["name"] for c in load("agent")["spec"]["template"]["spec"]["containers"] for v in c.get("env") or []
+                         if v["name"].upper() == "FELIX_FAILSAFEOUTBOUNDHOSTPORTS"})
+        line(not safe, "no failsafe port beyond Calico's own, by which the nodes could pass", safe)
         note("the interfaces it holds on: " + ", ".join(sorted(f"{e['spec'].get('node')} {e['spec'].get('interfaceName', 'by address')}" for e in endpoints))
              + "; the way to the runner must be one of them")
         line(firewall is not None and nodes <= covered, "every node is a host endpoint that cluster-node-firewall governs",
@@ -425,7 +435,7 @@ else:
 # By creating a pod there, or a workload that does, or changing a pod's labels; by entering ORCE's own pod; or
 # by taking any of these rights.
 pod_makers = {"pods", "deployments", "statefulsets", "daemonsets", "replicasets", "replicationcontrollers", "jobs", "cronjobs",
-              "pods/exec", "pods/attach", "pods/ephemeralcontainers", "*"}
+              "pods/exec", "pods/attach", "pods/ephemeralcontainers", "nodes/proxy", "*"}
 def grants(rules):
     for r in rules or []:
         resources, verbs = set(r.get("resources") or []), set(r.get("verbs") or [])
@@ -440,6 +450,16 @@ who = {f"{s['kind']} {s['namespace'] + '/' if s.get('namespace') else ''}{s['nam
 own = {w for w in who if w.startswith("ServiceAccount kube-system/") or w in ("Group system:masters", "User system:kube-controller-manager", "User system:kube-scheduler")}
 note(f"can create, relabel or enter pods in {orce_ns}, or take that right, and so pass for ORCE: "
      f"{', '.join(sorted(who - own)) or 'nobody else'} (and {len(own)} of the control plane's own)")
+
+# An ORCE that may create pods can have one outside both parts, or one that passes for the other ORCE.
+def reach(kind):
+    granted = {(b["roleRef"]["kind"], b["roleRef"]["name"], s.get("namespace"), s["name"])
+               for b in items(kind) if b["kind"].endswith("Binding") for s in b.get("subjects") or [] if s["kind"] == "ServiceAccount"}
+    return {name for role_kind, role, ns, name in granted if (role_kind, role) in roles and ns == orce_ns}
+if wide := sorted(accounts & reach("clusterrbac")):
+    note(f"ORCE's own account ({', '.join(wide)}) can create or enter pods in every namespace: what runs in ORCE can go around this part")
+elif near := sorted(accounts & reach("rbac")):
+    note(f"ORCE's own account ({', '.join(near)}) can create or enter pods in {orce_ns}: what runs in ORCE can go around this part")
 
 # --- Its state -------------------------------------------------------------------------------------------
 missing = sorted(set(wanted) - set(found))

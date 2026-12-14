@@ -38,8 +38,9 @@ scripts/orce-runner-egress/policy.sh apply runner                          # aft
 The checks refuse what they do not know: another tier, another policy that Calico enforces on egress.
 One provider policy is known, `cluster-node-firewall`, and not by its name alone: it must be in the default
 tier, select exactly `role == 'hostendpoint'` and have only `Allow` rules for egress, and no pod or built-in
-workload in the cluster may carry that label. Its order, ingress rules and `applyOnForward` may be anything,
-since it then governs the nodes alone; any other field is refused. The check prints what it accepted. A
+workload in the cluster may carry that label. Its order and ingress rules may be anything; any other field is
+refused. This is the form the provider's policy had when it was read on 14 December 2026, and the rehearsal
+uses that form. The check prints what it accepted. A
 documentation or private address is refused; that a public one is the right one, only the operator knows.
 
 Take `calicoctl` from the project's release for the cluster's version and compare its checksum before use
@@ -67,8 +68,8 @@ no partial state opens or cuts anything else.
 | a connection opened before | nothing: restart the runner after applying, and each client has to connect again |
 
 The cluster must let its administrator create a `Tier` and leave it alone: a provider that reconciles
-Calico's objects could remove it. Without the tier Calico ignores its policies, and the runner is open
-again. Nothing watches for that: run `check-installed runner` before each demonstration and after any upgrade
+Calico's objects could remove it. Without the tier Calico reads its policies after all others: the runner is
+open again to the nodes, and to every pod that another policy allows it. Nothing watches for that: run `check-installed runner` before each demonstration and after any upgrade
 of the cluster.
 
 ### Limits
@@ -76,6 +77,8 @@ of the cluster.
 - A pod with ORCE's label in ORCE's namespace is ORCE to this policy, and so is whoever can run a command in
   ORCE's pod. `check` lists who can do either, or take the right to. A pod that can make ORCE itself call
   the runner is not refused either.
+- An ORCE whose service account may create workloads can make a pod that passes for ORCE, or for the other
+  one. `check` lists the accounts that can, and says when one is ORCE's own; only a narrower role closes it.
 - Only IPv4 is refused. A runner that also had an IPv6 address would stay reachable there.
 - Only the addresses given are refused. If the balancer or a node of zone A changes address, withdraw and
   apply again.
@@ -98,6 +101,8 @@ the cluster, the feed bridge among them, stay open. It selects no other pod.
   `check-installed` again whenever an egress policy is added.
 - It closes the address for everything in ORCE. If something there must still call zone B's entry (the TRAIN
   publisher's `TSPA_URL`, for one), that stops working: confirm it before applying.
+- It closes the address to ORCE's pods, not to whoever controls ORCE: with an account that may
+  create workloads elsewhere, or a Service and an Ingress, it can still reach it.
 - The other ORCE of the cluster still reaches the address, as every other pod does.
 - A pod of ORCE that were given the label `role=hostendpoint` would get the provider's `Allow`, and with it the
   address. `check` finds the label on pods and on built-in workloads, when it is run.
@@ -108,5 +113,5 @@ the cluster, the feed bridge among them, stay open. It selects no other pod.
 
 ## What the rehearsal does not show
 
-Istio ambient, the provider's real `cluster-node-firewall` and its reconciliation, zone A's load balancer,
+Istio ambient, whether the provider's reconciliation leaves the tier in place, zone A's load balancer,
 routes and mesh, and zone B's real entry. The checks on the IONOS cluster decide those.

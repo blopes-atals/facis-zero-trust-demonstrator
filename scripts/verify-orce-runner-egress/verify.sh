@@ -138,23 +138,27 @@ for _ in $(seq 1 30); do
 done
 [ "$wireguard" = 2 ] || die "WireGuard did not come up on both nodes"
 
-# The nodes as host endpoints, and the policy for them alone. Of the provider's own, this project knows the
-# selector and that its egress is Allow; the rest of this one is assumed.
+# The nodes as host endpoints and the policy for them alone, in the form the provider's cluster stores them:
+# no tier, order or types in the policy, no interface in the endpoints, written without calicoctl.
 firewall() { # firewall <selector> <egress rules> [further fields]
-  cat <<POLICY
-apiVersion: projectcalico.org/v3
+  k apply -f - >/dev/null <<POLICY
+apiVersion: crd.projectcalico.org/v1
 kind: GlobalNetworkPolicy
 metadata: {name: cluster-node-firewall}
-spec: {selector: "$1", types: [Ingress, Egress], ingress: [{action: Allow}], egress: $2${3:+, $3}}
+spec:
+  selector: "$1"
+  ingress: [{action: Allow, protocol: ICMP}, {action: Allow, source: {selector: "role == 'hostendpoint'"}}]
+  egress: $2
+  ${3:-}
 POLICY
 }
-firewall "role == 'hostendpoint'" "[{action: Allow}]" | calicoctl apply -f - >/dev/null
+firewall "role == 'hostendpoint'" "[{action: Allow}]"
 for n in "$node" "$worker"; do
-  calicoctl apply -f - >/dev/null <<POLICY
-apiVersion: projectcalico.org/v3
+  k apply -f - >/dev/null <<POLICY
+apiVersion: crd.projectcalico.org/v1
 kind: HostEndpoint
-metadata: {name: $n-eth0, labels: {role: hostendpoint}}
-spec: {node: $n, interfaceName: eth0, expectedIPs: ["$(docker inspect -f '{{.NetworkSettings.Networks.kind.IPAddress}}' "$n")"]}
+metadata: {name: $n, labels: {role: hostendpoint}}
+spec: {node: $n, expectedIPs: ["$(docker inspect -f '{{.NetworkSettings.Networks.kind.IPAddress}}' "$n")"]}
 POLICY
 done
 
@@ -304,6 +308,20 @@ kind: Service
 metadata: {name: web, namespace: apps}
 spec: {selector: {app: web}, ports: [{name: http, port: 80}]}
 FEED
+  # An ORCE whose account may create Deployments in every namespace, which the check has to say.
+  cat <<RBAC
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: rehearsal-deployer}
+rules: [{apiGroups: [apps], resources: [deployments], verbs: [get, list, create, delete]}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: rehearsal-deployer}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: rehearsal-deployer}
+subjects: [{kind: ServiceAccount, name: default, namespace: xfsc-orce-dev}]
+RBAC
   external_service runner "$runner"
   external_service other "$other"
   external_service edge "$edge"
@@ -548,16 +566,18 @@ logger=$!
   passes "the provider's firewall is known for what it is, nothing else stands in the way" check runner
   HOSTS=yes passes "the same with the nodes included" check runner
   passes "ORCE found, nothing that adds to the policy" check edge
+  if grep -q "^note  ORCE's own account (default) can create or enter pods in every namespace" "$work/policy.txt"; then good "check edge names the account of ORCE that can create pods anywhere"
+  else bad "check edge does not name the account of ORCE that can create pods anywhere"; show; fi
   refuses "nothing is installed yet" "the whole part is installed" "ztd-egress.runner: not there" check-installed runner
   refuses "nothing is installed yet" "the whole part is installed" "xfsc-orce-no-zone-b-edge: not there" check-installed edge
   LABEL=app=absent refuses "no pod with ORCE's label" "ORCE's pods" "none found" check runner
-  firewall "role == 'hostendpoint'" "[{action: Deny, destination: {nets: [192.0.2.0/24]}}, {action: Allow}]" | calicoctl apply -f - >/dev/null
+  firewall "role == 'hostendpoint'" "[{action: Deny, destination: {nets: [192.0.2.0/24]}}, {action: Allow}]"
   refuses "a cluster-node-firewall that also denies" "no other policy" "its egress rules are not all Allow" check runner
-  firewall "all()" "[{action: Allow}]" | calicoctl apply -f - >/dev/null
+  firewall "all()" "[{action: Allow}]"
   refuses "a cluster-node-firewall that selects more than the nodes" "no other policy" "its selector is all()" check runner
-  firewall "role == 'hostendpoint'" "[{action: Allow}]" "namespaceSelector: 'all()'" | calicoctl apply -f - >/dev/null
+  firewall "role == 'hostendpoint'" "[{action: Allow}]" "namespaceSelector: 'all()'"
   refuses "a cluster-node-firewall with a field nobody judged" "no other policy" "namespaceSelector" check edge
-  firewall "role == 'hostendpoint'" "[{action: Allow}]" | calicoctl apply -f - >/dev/null
+  firewall "role == 'hostendpoint'" "[{action: Allow}]"
   k -n apps label pod same-label role=hostendpoint >/dev/null
   refuses "a pod that carries the label the firewall selects" "no other policy" "pod apps/same-label" check runner
   k -n apps label pod same-label role- >/dev/null
@@ -646,6 +666,10 @@ POLICY
   expect "from ORCE's own container, node -> zone B's entry" timeout "$(from_orce "$edge")"
   expect "from ORCE's own container, node -> runner" connect "$(from_orce "$runner")"
   quietly "again, on what is there already" apply edge
+  k -n xfsc-orce-dev label pod orce role=hostendpoint >/dev/null; settle
+  expect "with the label of the provider's policy on ORCE's pod, ORCE -> zone B's entry (limit)" open "$(connect xfsc-orce-dev orce "http://$edge:443/")"
+  refuses "that label on ORCE's pod" "no other policy" "pod xfsc-orce-dev/orce" check edge
+  k -n xfsc-orce-dev label pod orce role- >/dev/null
   EDGE_AT=192.0.2.1/32 refuses "installed for another address of zone B's entry" "the whole part is installed" "not as rendered" check-installed edge
   # What another policy allows ORCE adds up with ours.
   k apply -f - >/dev/null <<'POLICY'
@@ -708,6 +732,11 @@ POLICY
   k -n late delete networkpolicy default-deny allow-dns-egress >/dev/null
   RUNNER_AT=192.0.2.1/32 refuses "installed for another runner address" "the whole part is installed" "ztd-egress.runner: not as rendered" check-installed runner
   policy apply runner >/dev/null 2>&1 || bad "apply again on the same part"
+  k -n apps label pod other role=hostendpoint >/dev/null; k -n closed label pod isolated role=hostendpoint >/dev/null; settle
+  expect "with the label of the provider's policy, other workload -> runner" refused "$(connect apps other "https://$runner/")"
+  expect "with that label, a namespace with a default deny -> runner" refused "$(connect closed isolated "https://$runner/")"
+  expect "with that label, a namespace with a default deny -> other external (the provider's policy, with or without ours)" open "$(connect closed isolated "http://$other:443/")"
+  k -n apps label pod other role- >/dev/null; k -n closed label pod isolated role- >/dev/null
   if RUNNER_AT=192.0.2.1/32 policy apply runner >"$work/policy.txt" 2>&1 || ! grep -q '^FAIL  nothing was written' "$work/policy.txt"; then bad "apply over other values went on"; show
   else good "apply runner writes nothing over a part installed with other values"; fi
   HOSTS=yes refuses "installed without the nodes, which are wanted" "the part is installed whole or not at all" "ztd-egress.runner-hosts: not there" check runner
@@ -761,11 +790,23 @@ PY
       expect "what is left" "" "$(parts)"
     done
   done
-  # The tier gone from under its policies, by a hand or a provider: Calico ignores them, nothing is cut.
+  # The tier gone from under its policies, by a hand or a provider: Calico then reads them after all others, so
+  # they refuse only what no other policy has allowed before. Nothing else is cut.
   HOSTS=yes quietly "the whole part" apply runner
   k delete tiers.crd.projectcalico.org ztd-egress >/dev/null; settle
   expect "the policies without their tier: other workload -> other external" open "$(connect apps other "http://$other:443/")"
-  expect "the policies without their tier: other workload -> runner is open again" open "$(connect apps other "https://$runner/")"
+  settle
+  expect "the policies without their tier: other workload, which no policy selects -> runner" refused "$(connect apps other "https://$runner/")"
+  expect "the policies without their tier: host-network pod -> runner is open again" open "$(connect apps host-network "https://$runner/")"
+  k apply -f - >/dev/null <<'POLICY'
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: allow-all-egress, namespace: apps}
+spec: {podSelector: {}, policyTypes: [Egress], egress: [{}]}
+POLICY
+  settle
+  expect "the policies without their tier: other workload, with a policy that allows it everything -> runner is open again" open "$(connect apps other "https://$runner/")"
+  k -n apps delete networkpolicy allow-all-egress >/dev/null
   HOSTS=yes refuses "the tier is gone" "the whole part is installed" "ztd-egress: not there" check-installed runner
   quietly "with the tier gone" withdraw runner
   HOSTS=yes quietly "the whole part" apply runner
@@ -798,7 +839,10 @@ PY
 
   echo "== the other ORCE as the one that calls the runner, and zone B's entry closed to the first one"
   quietly "for the first ORCE" apply edge
-  IN=ztd-orce refuses "asked in the other ORCE's namespace" "the policy is there in another namespace" "xfsc-orce-dev" withdraw edge
+  IN=ztd-orce refuses "asked in the other ORCE's namespace" "there was nothing to remove here, but the policy is there in another namespace" "xfsc-orce-dev" withdraw edge
+  IN=ztd-orce LABEL=app.kubernetes.io/name=orce quietly "for the other ORCE as well" apply edge
+  IN=ztd-orce quietly "for that one alone" withdraw edge
+  IN=xfsc-orce-dev quietly "the first one's is still there" check-installed edge
   IN=ztd-orce LABEL=app.kubernetes.io/name=orce NODES="" NODE_PORT="" quietly "for the other ORCE, without the nodes of zone A" apply runner
   settle
   expect "without the nodes of zone A given: other workload -> runner's NodePort there (limit)" open "$(connect apps other "http://$znode:$node_port/")"
