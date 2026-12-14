@@ -1,26 +1,27 @@
 #!/usr/bin/env bash
-# Proves the egress policies around ORCE (deployment/orce-runner-egress), together: the two that leave
-# the scenario-hook runner's address to ORCE and the one that closes zone B's entry to ORCE. On a
-# throwaway kind cluster with the IONOS cluster's CNI, Calico at
-# its version, one node, and Traefik as the ingress controller. Every connection of the matrix below is
-# tried in six states, so what a policy does to the rest of the egress shows beside what it refuses:
+# Proves the egress policies around ORCE (deployment/orce-runner-egress), with the commands that apply
+# and withdraw them, on a throwaway kind cluster with the IONOS cluster's CNI: Calico at its version with
+# IP-in-IP and WireGuard on, two nodes, both registered as host endpoints under a policy that stands in
+# for the provider's cluster-node-firewall, and Traefik as the ingress controller. Every connection of
+# the matrix is tried in five states:
 #
-#   before     no policy of ours
-#   edge-only  the policy that closes zone B's entry to ORCE, alone; it stays in the next three
-#   deny-only  the runner's deny alone: why a second policy is needed
-#   allow-all  the deny and an allow for every namespace: why its scope is needed
-#   proposed   all three policies as scripts/orce-runner-egress/policy.sh renders them
-#   removed    after the rollback
+#   before   none of our policies
+#   edge     zone B's entry closed to ORCE
+#   pods     and the runner refused to every pod but ORCE's (HOST_ENDPOINTS=no)
+#   all      and to the nodes and their host-network pods (HOST_ENDPOINTS=yes)
+#   removed  after the withdrawal of both
 #
-# Then the cases where the policies meet on one pod, where another policy adds to ORCE's, and the other
-# orders to apply and remove them in.
-#
-# The runner, zone B's entry and the other external destinations are containers on kind's Docker network, outside the
-# cluster; their addresses are read at run time and redacted in the records. Stand-ins throughout:
-# this proves the policy and the CNI, not the IONOS cluster.
+# The runner is the real one (services/scenario-hooks, with its PostgreSQL) in front of the real
+# Participant and Protected Resource, all built from this checkout and run as containers outside the
+# cluster: ORCE's two reset calls must reach both services' POST /reset, and nobody else's may. They run
+# without zone A's mesh, so the services' own identity rule, the zone's routes and its load balancer are
+# not proved here. A refusal counts only beside a destination the same pod still reaches, and with the
+# packets that the policy's own deny rules counted on the nodes. Zone B's entry, zone A's node and the
+# other destination are stand-ins. Addresses are read at run time and redacted in the records.
 #
 #   verify.sh [--out DIR]   records in DIR (default .dev/orce-runner-egress)
-# Needs linux/amd64, docker, kind, kubectl, helm, curl and python3. KEEP=1 leaves the cluster for inspection.
+# Needs linux/amd64 with the wireguard module, docker, kind, kubectl, helm, curl, openssl and python3.
+# KEEP=1 leaves the cluster for inspection.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -32,7 +33,9 @@ out=.dev/orce-runner-egress
 if [ "${1:-}" = --out ]; then out="${2:?--out needs a directory}"; fi
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
-rm -f "$out"/{run.txt,matrix.md,proposed.yaml,zone-b-edge.yaml,environment.txt}   # no verdict of an earlier run beside an aborted one
+for record in run.txt matrix.md runner.yaml zone-b-edge.yaml environment.txt; do
+  rm -f "${out:?}/$record"   # no verdict of an earlier run beside an aborted one
+done
 started=$SECONDS
 # The image ORCE is built on: the check meant for ORCE's own container runs in it, with its Node.js.
 orce_image="$(sed -nE 's/^FROM (ecofacis\/xfsc-orce:\S+) AS orce$/\1/p' deployment/docker/orce/Dockerfile)"
@@ -41,15 +44,18 @@ orce_image="$(sed -nE 's/^FROM (ecofacis\/xfsc-orce:\S+) AS orce$/\1/p' deployme
 cluster=ztd-runner-egress
 context="kind-$cluster"
 node="$cluster-control-plane"
-externals=(ztd-re-runner ztd-re-other ztd-re-edge)
+worker="$cluster-worker"
+externals=(ztd-re-runner ztd-re-postgres ztd-re-participant ztd-re-resource ztd-re-other ztd-re-edge ztd-re-znode-other ztd-re-znode)
+services=(scenario-hooks participant protected-resource)
 work="$(mktemp -d)"
 export KUBECONFIG="$work/kubeconfig"   # never the caller's: it may name real clusters
 # shellcheck disable=SC2317,SC2329  # reached through the trap
 cleanup() {
   [ -n "${KEEP:-}" ] && { echo "kept: KUBECONFIG=$KUBECONFIG"; return; }
   kind delete cluster --name "$cluster" >/dev/null 2>&1 || true
-  docker rm -f "${externals[@]}" >/dev/null 2>&1 || true
-  rm -rf "$work"
+  docker rm -f -v "${externals[@]}" >/dev/null 2>&1 || true
+  docker rmi "${services[@]/#/ztd-re/}" >/dev/null 2>&1 || true
+  rm -rf "${work:?}"
 }
 trap cleanup EXIT
 k() { kubectl --context "$context" "$@"; }
@@ -74,6 +80,20 @@ spec:
   kubeconfig: $KUBECONFIG
 CFG
 calicoctl() { env -i PATH="$PATH" "$work/calicoctl" "$@" --config="$work/calicoctl.cfg"; }
+# The calicoctl that policy.sh gets: the same one, which fails where $work/fail says so ("early": before it
+# does anything; "late": after it did it, as when the answer is lost).
+cat >"$work/flaky" <<FLAKY
+#!/bin/sh
+fail="\$(cat "$work/fail" 2>/dev/null)"
+if [ -n "\$fail" ]; then
+  case "\$*" in *"\${fail#* }"*)
+    [ "\${fail%% *}" = early ] || "$work/calicoctl" "\$@" >/dev/null
+    echo "calicoctl: a failure of the rehearsal's making" >&2; exit 1 ;;
+  esac
+fi
+exec "$work/calicoctl" "\$@"
+FLAKY
+chmod +x "$work/flaky"
 for image in "$CALICO_CNI_IMAGE" "$CALICO_NODE_IMAGE" "$CALICO_KUBE_CONTROLLERS_IMAGE"; do
   grep -q "image: ${image%@*}\$" "$work/calico.yaml" || die "the manifest does not name ${image%@*}"
   sed -i "s|image: ${image%@*}\$|image: $image|" "$work/calico.yaml"
@@ -82,9 +102,12 @@ helm pull traefik --repo "$TRAEFIK_CHART_REPO" --version "$TRAEFIK_CHART_VERSION
 chart="$work/traefik-$TRAEFIK_CHART_VERSION.tgz"
 [ "$(sha256 "$chart")" = "$TRAEFIK_CHART_SHA256" ] || die "the Traefik chart is not the pinned one"
 
-echo "== cluster: kind, one node, Calico $CALICO_VERSION"
+echo "== images of the runner and the two services, from this checkout"
+for service in "${services[@]}"; do docker build -q -f "deployment/docker/$service/Dockerfile" -t "ztd-re/$service" . >/dev/null; done
+
+echo "== cluster: kind, two nodes, Calico $CALICO_VERSION"
 kind delete cluster --name "$cluster" >/dev/null 2>&1 || true
-docker rm -f "${externals[@]}" >/dev/null 2>&1 || true
+docker rm -f -v "${externals[@]}" >/dev/null 2>&1 || true
 kind create cluster --name "$cluster" --image "$KIND_NODE_IMAGE" --wait 0s --config - >"$work/kind.log" 2>&1 <<'KIND' || { cat "$work/kind.log" >&2; die "kind create"; }
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
@@ -92,27 +115,72 @@ networking:
   disableDefaultCNI: true
 nodes:
   - role: control-plane
+  - role: worker
 KIND
 k apply -f "$work/calico.yaml" >/dev/null
 k -n kube-system rollout status daemonset/calico-node --timeout=300s >/dev/null
 k wait --for=condition=Ready node --all --timeout=180s >/dev/null
 k -n kube-system rollout status deployment/coredns --timeout=180s >/dev/null
+k patch felixconfigurations.crd.projectcalico.org default --type merge -p '{"spec":{"wireguardEnabled":true}}' >/dev/null
+wireguard=0
+for _ in $(seq 1 30); do
+  wireguard="$(k get nodes -o jsonpath='{range .items[*]}{.metadata.annotations.projectcalico\.org/WireguardPublicKey}{"\n"}{end}' | grep -c .)" || true
+  [ "$wireguard" = 2 ] && break
+  sleep 2
+done
+[ "$wireguard" = 2 ] || die "WireGuard did not come up on both nodes"
 
-# The external destinations, each on port 443 without TLS: what is tried is whether a connection
-# leaves. The names let a pod resolve a name that the cluster DNS must ask an outside server for, a
-# new one per state and pod, so no answer comes from a cache.
-states=(before edge-only deny-only allow-all proposed removed)
+# The nodes as host endpoints, and the policy for them alone. Of the provider's own, this project knows the
+# selector and that its egress is Allow; the rest of this one is assumed.
+firewall() { # firewall <selector> <egress rules> [further fields]
+  cat <<POLICY
+apiVersion: projectcalico.org/v3
+kind: GlobalNetworkPolicy
+metadata: {name: cluster-node-firewall}
+spec: {selector: "$1", types: [Ingress, Egress], ingress: [{action: Allow}], egress: $2${3:+, $3}}
+POLICY
+}
+firewall "role == 'hostendpoint'" "[{action: Allow}]" | calicoctl apply -f - >/dev/null
+for n in "$node" "$worker"; do
+  calicoctl apply -f - >/dev/null <<POLICY
+apiVersion: projectcalico.org/v3
+kind: HostEndpoint
+metadata: {name: $n-eth0, labels: {role: hostendpoint}}
+spec: {node: $n, interfaceName: eth0, expectedIPs: ["$(docker inspect -f '{{.NetworkSettings.Networks.kind.IPAddress}}' "$n")"]}
+POLICY
+done
+
+# The names of the other destination let a pod resolve a name that the cluster DNS must ask an outside
+# server for, a new one per state and pod, so no answer comes from a cache.
+states=(before edge pods all removed)
 aliases=()
 for s in "${states[@]}"; do for p in orce other isolated; do aliases+=(--network-alias "$s-$p.ext.test"); done; done
-docker run -d --name ztd-re-runner --network kind "$WHOAMI_IMAGE" --port 443 >/dev/null
+mkdir "$work/tls"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj /CN=runner.ext.test \
+  -addext subjectAltName=DNS:runner.ext.test -keyout "$work/tls/tls.key" -out "$work/tls/tls.crt" 2>/dev/null
+openssl rand -hex 32 >"$work/tls/token"
+chmod 755 "$work/tls"
+chmod 644 "$work"/tls/*
+docker run -d --name ztd-re-postgres --network kind -e POSTGRES_PASSWORD=rehearsal "$POSTGRES_IMAGE" >/dev/null
+docker run -d --name ztd-re-resource --network kind ztd-re/protected-resource >/dev/null
+docker run -d --name ztd-re-participant --network kind -e PARTICIPANT_RESOURCE_URL=http://ztd-re-resource:8086 ztd-re/participant >/dev/null
+for _ in $(seq 1 30); do docker exec ztd-re-postgres pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1 && break; sleep 1; done
+docker run -d --name ztd-re-runner --network kind -v "$work/tls:/tls:ro" ztd-re/scenario-hooks serve --addr :443 \
+  --tls-cert-file /tls/tls.crt --tls-key-file /tls/tls.key --bearer-file /tls/token \
+  --database-url postgres://postgres:rehearsal@ztd-re-postgres/postgres \
+  --participant-url http://ztd-re-participant:8085 --resource-url http://ztd-re-resource:8086 >/dev/null
 docker run -d --name ztd-re-other --network kind "${aliases[@]}" "$WHOAMI_IMAGE" --port 443 >/dev/null
 docker run -d --name ztd-re-edge --network kind "$WHOAMI_IMAGE" --port 443 >/dev/null
+# A node of zone A: the runner's NodePort, and another port that has nothing to do with it.
+node_port=30443
+docker run -d --name ztd-re-znode --network kind "$WHOAMI_IMAGE" --port "$node_port" >/dev/null
+docker run -d --name ztd-re-znode-other --network container:ztd-re-znode "$WHOAMI_IMAGE" --port 30080 >/dev/null
 address() { docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}}' "$1"; }
-runner="$(address ztd-re-runner)"; other="$(address ztd-re-other)"; edge="$(address ztd-re-edge)"
-for a in "$runner" "$other" "$edge"; do [ -n "$a" ] || die "an external destination has no address"; done
+runner="$(address ztd-re-runner)"; other="$(address ztd-re-other)"; edge="$(address ztd-re-edge)"; znode="$(address ztd-re-znode)"
+for a in "$runner" "$other" "$edge" "$znode"; do [ -n "$a" ] || die "an external destination has no address"; done
 
 echo "== workloads"
-pod() { # pod <namespace> <name> <labels> [hostNetwork]
+pod() { # pod <namespace> <name> <labels> [hostNetwork] [node]
   cat <<POD
 ---
 apiVersion: v1
@@ -120,6 +188,7 @@ kind: Pod
 metadata: {name: $2, namespace: $1, labels: {$3}}
 spec:
   hostNetwork: ${4:-false}
+  nodeName: ${5:-$worker}
   terminationGracePeriodSeconds: 0
   containers:
     - {name: curl, image: "$CURL_IMAGE", command: [sleep, "86400"]}
@@ -152,61 +221,45 @@ spec:
   rules: [{host: $1, http: {paths: [{path: /, pathType: Prefix, backend: {service: {name: $2, port: {name: http}}}}]}}]
 ROUTE
 }
-{
-  cat <<EOF2
-apiVersion: v1
-kind: Namespace
-metadata: {name: xfsc-orce-dev}
----
-apiVersion: v1
-kind: Namespace
-metadata: {name: apps}
----
-apiVersion: v1
-kind: Namespace
-metadata: {name: plane, labels: {ztd.facis.io/plane: data}}
----
-apiVersion: v1
-kind: Namespace
-metadata: {name: closed}
----
-apiVersion: v1
-kind: Namespace
-metadata: {name: no-pods-yet}
----
-apiVersion: v1
-kind: Namespace
-metadata: {name: backends, labels: {ztd.facis.io/role: observability-backends}}
-EOF2
-  pod xfsc-orce-dev orce "app: xfsc-orce, app.kubernetes.io/name: orce"
-  echo "    - {name: orce, image: \"$orce_image\", command: [sleep, \"86400\"]}"
-  pod xfsc-orce-dev neighbour "app: neighbour"
-  pod apps other "app: other"
-  pod apps same-label "app: xfsc-orce"
-  pod apps host-network "app: host-network" true
-  pod plane isolated "app: isolated"
-  pod closed isolated "app: isolated"
-  pod backends isolated "app: isolated"
-  for ns in plane closed no-pods-yet backends; do cat <<EOF2
+namespace() { # namespace <name> [labels]
+  printf -- '---\napiVersion: v1\nkind: Namespace\nmetadata: {name: %s, labels: {%s}}\n' "$1" "${2:-}"
+}
+default_deny() { # default_deny <namespace>
+  cat <<DENY
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
-metadata: {name: default-deny, namespace: $ns}
+metadata: {name: default-deny, namespace: $1}
 spec: {podSelector: {}, policyTypes: [Ingress, Egress]}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
-metadata: {name: allow-dns-egress, namespace: $ns}
+metadata: {name: allow-dns-egress, namespace: $1}
 spec:
   podSelector: {}
   policyTypes: [Egress]
   egress:
     - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}, podSelector: {matchLabels: {k8s-app: kube-dns}}}]
       ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
-EOF2
-  done
+DENY
+}
+{
+  for ns in xfsc-orce-dev ztd-orce apps closed late; do namespace "$ns"; done
+  namespace plane "ztd.facis.io/plane: data"
+  namespace backends "ztd.facis.io/role: observability-backends"
+  pod xfsc-orce-dev orce "app: xfsc-orce"
+  echo "    - {name: orce, image: \"$orce_image\", command: [sleep, \"86400\"]}"
+  pod xfsc-orce-dev neighbour "app: neighbour"
+  pod ztd-orce orce "app.kubernetes.io/name: orce"
+  pod apps other "app: other"
+  pod apps other-node "app: other" false "$node"
+  pod apps same-label "app: xfsc-orce"
+  pod apps host-network "app: host-network" true
+  pod apps host-network-node "app: host-network" true "$node"
+  pod late later "app: later"
+  for ns in plane closed backends; do pod "$ns" isolated "app: isolated"; default_deny "$ns"; done
   # The feed bridge's place: a Service of the observability backends that admits ORCE's pods only.
-  cat <<EOF2
+  cat <<FEED
 ---
 apiVersion: v1
 kind: Pod
@@ -234,6 +287,7 @@ apiVersion: v1
 kind: Pod
 metadata: {name: web, namespace: apps, labels: {app: web}}
 spec:
+  nodeName: $node
   terminationGracePeriodSeconds: 0
   containers: [{name: web, image: "$WHOAMI_IMAGE"}]
 ---
@@ -241,7 +295,7 @@ apiVersion: v1
 kind: Service
 metadata: {name: web, namespace: apps}
 spec: {selector: {app: web}, ports: [{name: http, port: 80}]}
-EOF2
+FEED
   external_service runner "$runner"
   external_service other "$other"
   external_service edge "$edge"
@@ -259,28 +313,25 @@ for _ in $(seq 1 15); do k apply -f "$work/workloads.yaml" >"$work/apply.log" 2>
 helm --kube-context "$context" install traefik "$chart" --namespace ztd-edge --create-namespace --wait --timeout 300s \
   --set ingressClass.name=ztd-public --set service.spec.type=NodePort --set ports.web.nodePort=30080 \
   --set 'additionalArguments={--serversTransport.forwardingTimeouts.dialTimeout=4s,--serversTransport.maxIdleConnsPerHost=-1}' >/dev/null
-for ns in xfsc-orce-dev apps plane closed backends; do k -n "$ns" wait --for=condition=Ready pod --all --timeout=600s >/dev/null; done
+for ns in xfsc-orce-dev ztd-orce apps plane closed late backends; do k -n "$ns" wait --for=condition=Ready pod --all --timeout=600s >/dev/null; done
 
 # One connection: "open" for an HTTP answer, "refused" for a connect timeout (Calico drops), else what it was.
-tried() { # tried <curl exit> <http code>
-  if [ "$1" = 0 ] && [ "$2" != 000 ]; then echo open
-  elif [ "$1" = 28 ]; then echo refused
-  else echo "exit-$1-http-$2"; fi
-}
 connect() { # connect <namespace> <pod> <url>
   local code rc=0
   code="$(k -n "$1" exec "$2" -c curl -- curl -sk -o /dev/null -m 4 -w '%{http_code}' "$3" 2>/dev/null)" || rc=$?
-  tried "$rc" "$code"
+  if [ "$rc" = 0 ] && [ "$code" != 000 ]; then echo open
+  elif [ "$rc" = 28 ]; then echo refused
+  else echo "exit-$rc-http-$code"; fi
 }
 resolve() { # resolve <namespace> <pod> <name>
   if k -n "$1" exec "$2" -c curl -- timeout 6 nslookup "$3." >/dev/null 2>&1; then echo open; else echo refused; fi
 }
-through_ingress() { # through_ingress <host>: 504 is Traefik's answer when its own connection timed out
+# 504 is Traefik's answer when its own connection timed out; the runner answers its plain HTTP with 400.
+through_ingress() { # through_ingress <host>
   local code
   code="$(docker exec "$node" curl -s -o /dev/null -m 15 -H "Host: $1" -w '%{http_code}' http://127.0.0.1:30080/ 2>/dev/null)" || true
-  case "$code" in 200) echo open ;; 504) echo refused ;; *) echo "http-$code" ;; esac
+  case "$code" in 200|400) echo open ;; 504) echo refused ;; *) echo "http-$code" ;; esac
 }
-
 from_controller() { # from_controller <address>: a TCP connection from the controller's pod, with its image's nc
   if k -n ztd-edge exec deploy/traefik -- nc -z -w 4 "$1" 443 >/dev/null 2>&1; then echo open; else echo refused; fi
 }
@@ -292,73 +343,98 @@ s.on("timeout", () => { console.log("timeout"); s.destroy(); }).on("error", (e) 
 
 # Each row: what is tried, then what each state must give (o open, r refused), in the order of $states.
 matrix=(
-  "ORCE -> runner|o o o o o o"
-  "ORCE -> other external|o o o o o o"
-  "ORCE -> zone B's entry|o r r r r o"
-  "ORCE -> zone B's entry through a Service|o r r r r o"
-  "ORCE -> feed bridge, by its cluster name|o o o o o o"
-  "ORCE -> Service in the cluster|o o o o o o"
-  "ORCE -> Kubernetes API|o o o o o o"
-  "ORCE: external name resolved|o o r o o o"
-  "neighbour in ORCE's namespace -> runner|o o r r r o"
-  "neighbour in ORCE's namespace -> zone B's entry|o o r o o o"
-  "ORCE's label in another namespace -> zone B's entry|o o r o o o"
-  "ORCE's label in another namespace -> runner|o o r r r o"
-  "other workload -> runner|o o r r r o"
-  "other workload -> runner through a Service|o o r r r o"
-  "other workload -> zone B's entry|o o r o o o"
-  "other workload -> other external|o o r o o o"
-  "other workload: external name resolved|o o r o o o"
-  "other workload -> Service in the cluster|o o r o o o"
-  "other workload -> Kubernetes API|o o r o o o"
-  "ingress -> runner|o o r r r o"
-  "ingress -> zone B's entry|o o r o o o"
-  "ingress -> other external|o o r o o o"
-  "ingress -> Service in the cluster|o o r o o o"
-  "ingress controller's own pod -> runner|o o r r r o"
-  "ingress controller's own pod -> other external|o o r o o o"
-  "plane pod (default deny) -> runner|r r r r r r"
-  "plane pod (default deny) -> other external|r r r o r r"
-  "plane pod (default deny): external name resolved|o o r o o o"
-  "host-network pod -> runner (limit)|o o o o o o"
+  "ORCE -> runner|o o o o o"
+  "ORCE -> runner's NodePort on a node of zone A|o o o o o"
+  "ORCE -> zone B's entry|o r r r o"
+  "ORCE -> zone B's entry through a Service|o r r r o"
+  "ORCE -> other external|o o o o o"
+  "ORCE -> feed bridge, by its cluster name|o o o o o"
+  "ORCE -> Service in the cluster|o o o o o"
+  "ORCE -> Kubernetes API|o o o o o"
+  "ORCE: external name resolved|o o o o o"
+  "the other ORCE -> runner|o o r r o"
+  "the other ORCE -> zone B's entry|o o o o o"
+  "the other ORCE -> other external|o o o o o"
+  "neighbour in ORCE's namespace -> runner|o o r r o"
+  "neighbour in ORCE's namespace -> zone B's entry|o o o o o"
+  "neighbour in ORCE's namespace -> other external|o o o o o"
+  "ORCE's label in another namespace -> runner|o o r r o"
+  "ORCE's label in another namespace -> other external|o o o o o"
+  "other workload -> runner|o o r r o"
+  "other workload -> runner through a Service|o o r r o"
+  "other workload -> runner's NodePort on a node of zone A|o o r r o"
+  "other workload -> another port of that node|o o o o o"
+  "other workload -> zone B's entry|o o o o o"
+  "other workload -> other external|o o o o o"
+  "other workload: external name resolved|o o o o o"
+  "other workload -> Service in the cluster|o o o o o"
+  "other workload -> Kubernetes API|o o o o o"
+  "other workload on the second node -> runner|o o r r o"
+  "other workload on the second node -> other external|o o o o o"
+  "ingress -> runner|o o r r o"
+  "ingress -> zone B's entry|o o o o o"
+  "ingress -> other external|o o o o o"
+  "ingress -> Service in the cluster|o o o o o"
+  "ingress controller's own pod -> runner|o o r r o"
+  "ingress controller's own pod -> other external|o o o o o"
+  "plane pod (default deny) -> runner|r r r r r"
+  "plane pod (default deny) -> other external|r r r r r"
+  "plane pod (default deny): external name resolved|o o o o o"
+  "unlabelled namespace with a default deny -> other external|r r r r r"
+  "observability backend (default deny) -> other external|r r r r r"
+  "host-network pod -> runner|o o o r o"
+  "host-network pod -> runner's NodePort on a node of zone A|o o o r o"
+  "host-network pod -> other external|o o o o o"
+  "host-network pod on the second node -> runner|o o o r o"
+  "host-network pod on the second node -> other external|o o o o o"
 )
 try() { # try <row> <state>
-  case "$1" in
-    "ORCE -> runner") connect xfsc-orce-dev orce "http://$runner:443/" ;;
-    "ORCE -> other external") connect xfsc-orce-dev orce "http://$other:443/" ;;
-    "ORCE -> zone B's entry") connect xfsc-orce-dev orce "http://$edge:443/" ;;
-    "ORCE -> zone B's entry through a Service") connect xfsc-orce-dev orce "http://edge.apps.svc.cluster.local/" ;;
-    "ORCE -> feed bridge, by its cluster name") connect xfsc-orce-dev orce "http://feed-bridge.backends.svc.cluster.local:8443/" ;;
-    "ORCE -> Service in the cluster") connect xfsc-orce-dev orce "http://web.apps.svc.cluster.local/" ;;
-    "ORCE -> Kubernetes API") connect xfsc-orce-dev orce "https://kubernetes.default.svc.cluster.local/version" ;;
-    "neighbour in ORCE's namespace -> zone B's entry") connect xfsc-orce-dev neighbour "http://$edge:443/" ;;
-    "ORCE's label in another namespace -> zone B's entry") connect apps same-label "http://$edge:443/" ;;
-    "other workload -> zone B's entry") connect apps other "http://$edge:443/" ;;
-    "ingress -> zone B's entry") through_ingress edge.test ;;
-    "ORCE: external name resolved") resolve xfsc-orce-dev orce "$2-orce.ext.test" ;;
-    "neighbour in ORCE's namespace -> runner") connect xfsc-orce-dev neighbour "http://$runner:443/" ;;
-    "ORCE's label in another namespace -> runner") connect apps same-label "http://$runner:443/" ;;
-    "other workload -> runner") connect apps other "http://$runner:443/" ;;
-    "other workload -> runner through a Service") connect apps other "http://$(k -n apps get service runner -o jsonpath='{.spec.clusterIP}')/" ;;
-    "other workload -> other external") connect apps other "http://$other:443/" ;;
-    "other workload: external name resolved") resolve apps other "$2-other.ext.test" ;;
-    "other workload -> Service in the cluster") connect apps other "http://$(k -n apps get service web -o jsonpath='{.spec.clusterIP}')/" ;;
-    "other workload -> Kubernetes API") connect apps other "https://$(k get service kubernetes -o jsonpath='{.spec.clusterIP}')/version" ;;
-    "ingress -> runner") through_ingress runner.test ;;
-    "ingress -> other external") through_ingress other.test ;;
-    "ingress -> Service in the cluster") through_ingress web.test ;;
-    "ingress controller's own pod -> runner") from_controller "$runner" ;;
-    "ingress controller's own pod -> other external") from_controller "$other" ;;
-    "plane pod (default deny) -> runner") connect plane isolated "http://$runner:443/" ;;
-    "plane pod (default deny) -> other external") connect plane isolated "http://$other:443/" ;;
-    "plane pod (default deny): external name resolved") resolve plane isolated "$2-isolated.ext.test" ;;
-    "host-network pod -> runner (limit)") connect apps host-network "http://$runner:443/" ;;
+  local who="${1%% -> *}" to="${1#* -> }" ns pod
+  case "$who|$to" in
+    "ingress|runner") through_ingress runner.test; return ;;
+    "ingress|zone B's entry") through_ingress edge.test; return ;;
+    "ingress|other external") through_ingress other.test; return ;;
+    "ingress|Service in the cluster") through_ingress web.test; return ;;
+    "ingress controller's own pod|runner") from_controller "$runner"; return ;;
+    "ingress controller's own pod|other external") from_controller "$other"; return ;;
+  esac
+  case "${who%: external name resolved}" in
+    "ORCE") ns=xfsc-orce-dev pod=orce ;;
+    "the other ORCE") ns=ztd-orce pod=orce ;;
+    "neighbour in ORCE's namespace") ns=xfsc-orce-dev pod=neighbour ;;
+    "ORCE's label in another namespace") ns=apps pod=same-label ;;
+    "other workload") ns=apps pod=other ;;
+    "other workload on the second node") ns=apps pod=other-node ;;
+    "plane pod (default deny)") ns=plane pod=isolated ;;
+    "unlabelled namespace with a default deny") ns=closed pod=isolated ;;
+    "observability backend (default deny)") ns=backends pod=isolated ;;
+    "host-network pod") ns=apps pod=host-network ;;
+    "host-network pod on the second node") ns=apps pod=host-network-node ;;
+    *) die "no such row: $1" ;;
+  esac
+  case "$to" in
+    "runner") connect "$ns" "$pod" "https://$runner/" ;;
+    "runner through a Service") connect "$ns" "$pod" "http://$(k -n apps get service runner -o jsonpath='{.spec.clusterIP}')/" ;;
+    "runner's NodePort on a node of zone A") connect "$ns" "$pod" "http://$znode:$node_port/" ;;
+    "another port of that node") connect "$ns" "$pod" "http://$znode:30080/" ;;
+    "zone B's entry") connect "$ns" "$pod" "http://$edge:443/" ;;
+    "zone B's entry through a Service") connect "$ns" "$pod" "http://edge.apps.svc.cluster.local/" ;;
+    "other external") connect "$ns" "$pod" "http://$other:443/" ;;
+    "feed bridge, by its cluster name") connect "$ns" "$pod" "http://feed-bridge.backends.svc.cluster.local:8443/" ;;
+    "Service in the cluster") connect "$ns" "$pod" "http://web.apps.svc.cluster.local/" ;;
+    "Kubernetes API") connect "$ns" "$pod" "https://kubernetes.default.svc.cluster.local/version" ;;
+    *": external name resolved") resolve "$ns" "$pod" "$2-$pod.ext.test" ;;
     *) die "no such row: $1" ;;
   esac
 }
 
 fail=0
 declare -A got
+good() { echo "ok    $1"; }
+bad() { echo "FAIL  $1"; fail=1; }
+expect() { # expect <what> <wanted> <got>
+  if [ "$3" = "$2" ]; then good "$1: $3"; else bad "$1: $3, expected $2"; fi
+}
 matrix_in() { # matrix_in <state index>
   local state="${states[$1]}" row name want result
   echo "== $state"
@@ -367,57 +443,139 @@ matrix_in() { # matrix_in <state index>
     read -r -a want <<<"${row#*|}"
     result="$(try "$name" "$state")"
     got["$name|$state"]="$result"
-    if [ "${result:0:1}" = "${want[$1]}" ]; then echo "ok    $name: $result"
-    else echo "FAIL  $name: $result, expected ${want[$1]}"; fail=1; fi
+    if [ "${result:0:1}" = "${want[$1]}" ]; then good "$name: $result"; else bad "$name: $result, expected ${want[$1]}"; fi
   done
 }
-render() { RUNNER_CIDR="$runner/32" ORCE_NAMESPACE=xfsc-orce-dev ORCE_LABEL=app=xfsc-orce ISOLATED_NAMESPACES="$1" scripts/orce-runner-egress/policy.sh render; }
-# shellcheck disable=SC2317,SC2329  # reached through passes and refuses
-check() { # check <isolated namespaces> [ORCE label] [runner /32]
-  KUBE_CONTEXT="$context" ORCE_NAMESPACE=xfsc-orce-dev ORCE_LABEL="${2:-app=xfsc-orce}" ISOLATED_NAMESPACES="$1" RUNNER_CIDR="${3:-}" \
-    scripts/orce-runner-egress/policy.sh check
+# policy.sh with the values of this rig; a case sets the one it changes before the call.
+policy() {
+  KUBE_CONTEXT="$context" CALICOCTL="$work/flaky" REHEARSAL=1 \
+    ORCE_NAMESPACE="${IN:-xfsc-orce-dev}" ORCE_LABEL="${LABEL:-app=xfsc-orce}" HOST_ENDPOINTS="${HOSTS:-no}" \
+    RUNNER_CIDR="${RUNNER_AT:-$runner/32}" RUNNER_NODE_CIDRS="$znode/32" RUNNER_NODE_PORT="$node_port" \
+    ZONE_B_EDGE_CIDR="${EDGE_AT:-$edge/32}" scripts/orce-runner-egress/policy.sh "$@"
 }
-render_edge() { ZONE_B_EDGE_CIDR="$edge/32" ORCE_NAMESPACE=xfsc-orce-dev ORCE_LABEL=app=xfsc-orce scripts/orce-runner-egress/policy.sh render-edge; }
-# shellcheck disable=SC2317,SC2329  # reached through passes and refuses
-check_edge() { # check_edge [zone B entry /32] [ORCE label]
-  KUBE_CONTEXT="$context" ORCE_NAMESPACE=xfsc-orce-dev ORCE_LABEL="${2:-app=xfsc-orce}" ZONE_B_EDGE_CIDR="${1:-}" \
-    scripts/orce-runner-egress/policy.sh check-edge
+show() { sed 's/^/      | /' "$work/policy.txt"; }
+passes() { # passes <what> <policy.sh arguments...>
+  if policy "${@:2}" >"$work/policy.txt" 2>&1; then good "$2 $3: $1"; else bad "$2 $3 should pass: $1"; fi
+  show
 }
-expect() { # expect <what> <wanted> <got>
-  if [ "$3" = "$2" ]; then echo "ok    $1: $3"; else echo "FAIL  $1: $3, expected $2"; fail=1; fi
+quietly() { # quietly <what> <policy.sh arguments...>: passes, its output only when it does not
+  if policy "${@:2}" >"$work/policy.txt" 2>&1; then good "$2 $3: $1"; else bad "$2 $3 should pass: $1"; show; fi
 }
-passes() { # passes <what> <check|check_edge> <its arguments...>
-  if "${@:2}" >"$work/check.txt" 2>&1; then echo "ok    the check passes: $1"; else echo "FAIL  the check should pass: $1"; fail=1; fi
-  sed 's/^/      | /' "$work/check.txt"
-}
-refuses() { # refuses <what> <the line it must fail on> <what it must name> <check|check_edge> <its arguments...>: that line alone
-  if "${@:4}" >"$work/check.txt" 2>&1; then echo "FAIL  the check passed: $1"; fail=1
-  elif [ "$(grep -c '^FAIL' "$work/check.txt")" = 1 ] && grep -q "^FAIL  $2" "$work/check.txt" && grep -q "$3" "$work/check.txt"; then
-    echo "ok    the check refuses: $1"; return
-  else echo "FAIL  the check failed for another reason: $1"; fail=1; fi
-  sed 's/^/      | /' "$work/check.txt"
+refuses() { # refuses <what> <the line it must fail on> <what it must name> <policy.sh arguments...>: that line alone
+  if policy "${@:4}" >"$work/policy.txt" 2>&1; then bad "$4 $5 passed: $1"
+  elif [ "$(grep -c '^FAIL' "$work/policy.txt")" = 1 ] && grep -qF "FAIL  $2" "$work/policy.txt" && grep -qF -- "$3" "$work/policy.txt"; then
+    good "$4 $5 refuses: $1"; return
+  else bad "$4 $5 failed for another reason: $1"; fi
+  show
 }
 settle() { sleep 10; }   # Felix programs a policy within a second or two; every row of the matrix opens a new connection
 
+# The two reset calls, with the right bearer whoever the caller is: what is refused is the source.
+reset() { # reset <namespace> <pod> <step>: the runner's HTTP status, or refused
+  local code rc=0
+  code="$(k -n "$1" exec "$2" -c curl -- curl -sk -o /dev/null -m 10 --connect-timeout 4 -w '%{http_code}' -H "Authorization: Bearer $(cat "$work/tls/token")" \
+    -d "{\"requestId\":\"$(openssl rand -hex 8)\",\"scenarioId\":\"rehearsal\",\"generation\":1,\"operator\":{\"preferredUsername\":\"o\",\"subject\":\"o\"}}" \
+    "https://$runner/steps/$3" 2>/dev/null)" || rc=$?
+  if [ "$rc" = 28 ] && [ "$code" = 000 ]; then echo refused; else echo "$code"; fi
+}
+# How often each service was really reset, and how many calls the runner recorded.
+resets() {
+  echo "resource=$(docker logs ztd-re-resource 2>&1 | grep -c '"protected resource reset"' || true)" \
+    "participant=$(docker logs ztd-re-participant 2>&1 | grep -c '"participant lifecycle transition".*"reason":"reset"' || true)" \
+    "recorded=$(docker exec ztd-re-postgres psql -U postgres -Atc 'select count(*) from hook_request')"
+}
+more() { # more <counts> <n for each service>: the counts after n further resets of each
+  awk -v n="$2" '{ split($1, a, "="); split($2, b, "="); split($3, c, "="); printf "resource=%d participant=%d recorded=%d\n", a[2] + n, b[2] + n, c[2] + 2 * n }' <<<"$1"
+}
+# The packets that a policy's own deny rules counted, over both nodes: what explains a refusal.
+denied() { # denied <policy>
+  local p
+  for p in $(k -n kube-system get pods -l k8s-app=calico-node -o name); do
+    k -n kube-system exec "$p" -c calico-node -- iptables-nft-save -c -t filter 2>/dev/null
+  done | awk -v c="\"Policy $1 egress\"" 'index($0, c) && / -d / { sub(/^\[/, ""); sub(/:.*/, ""); n += $0 } END { print n + 0 }'
+}
+reset_allowed() { # reset_allowed <who> <namespace> <pod>
+  local counts
+  counts="$(resets)"
+  expect "$1: POST /steps/reset-resource, reset-participant" "200 200" "$(reset "$2" "$3" reset-resource) $(reset "$2" "$3" reset-participant)"
+  expect "$1: each service was reset once, by its POST /reset" "$(more "$counts" 1)" "$(resets)"
+}
+reset_refused() { # reset_refused <who> <namespace> <pod> <policy>
+  local counts packets
+  counts="$(resets)" packets="$(denied "$4")"
+  expect "$1, with the right bearer: POST /steps/reset-resource, reset-participant" "refused refused" "$(reset "$2" "$3" reset-resource) $(reset "$2" "$3" reset-participant)"
+  expect "$1: neither service was reset, the runner recorded no call" "$counts" "$(resets)"
+  if [ "$(denied "$4")" -gt "$packets" ]; then good "$1: the deny rules of $4 counted the packets"; else bad "$1: the deny rules of $4 counted nothing"; fi
+  expect "$1: control, the other external at the same moment" open "$(connect "$2" "$3" "http://$other:443/")"
+}
+
+# A pod that keeps trying while policies come and go, until told to stop.
+watch() { # watch <name> <namespace> <pod> <url>
+  k -n "$2" exec "$3" -c curl -- sh -c 'rm -f /tmp/stop; n=0; bad=0
+    while [ ! -f /tmp/stop ]; do n=$((n + 1)); curl -sk -o /dev/null -m 2 "$1" || bad=$((bad + 1)); sleep 0.3; done
+    echo "$n $bad"' sh "$4" >"$work/watch-$1.txt" 2>/dev/null &
+}
+watched() { # watched <what> <name> <namespace> <pod> <none|all>: how many of its tries may fail
+  local n bad
+  k -n "$3" exec "$4" -c curl -- touch /tmp/stop
+  for _ in $(seq 1 20); do [ -s "$work/watch-$2.txt" ] && break; sleep 1; done
+  read -r n bad <"$work/watch-$2.txt" || true
+  if [ "${n:-0}" -gt 20 ] && [ "$bad" = "$([ "$5" = none ] && echo 0 || echo "$n")" ]; then good "$1: $n tries, $bad failed"
+  else bad "$1: ${n:-no} tries, ${bad:-?} failed, expected $5 to fail"; fi
+}
+parts() { # parts: which objects of the runner part are there
+  { k get tiers.crd.projectcalico.org -o name; k get globalnetworkpolicies.crd.projectcalico.org -o name; } | sed -n 's/^[^/]*\/\(ztd-egress.*\)/\1/p' | sort | paste -sd, -
+}
+
 sleep 5
-exec {log}> >(sed "s/${runner//./\\.}/<runner>/g; s/${other//./\\.}/<other>/g; s/${edge//./\\.}/<edge>/g" | tee "$out/run.txt")
+exec {log}> >(sed "s/\b${runner//./\\.}\b/<runner>/g; s/\b${other//./\\.}\b/<other>/g; s/\b${edge//./\\.}\b/<edge>/g; s/\b${znode//./\\.}\b/<zone A node>/g" | tee "$out/run.txt")
 logger=$!
 {
   matrix_in 0
+  echo "== the reset calls, before: any pod that holds the bearer resets both services"
+  reset_allowed "ORCE" xfsc-orce-dev orce
+  reset_allowed "other workload" apps other
 
-  echo "== the check, before anything is applied"
-  refuses "a default deny the allow would cancel" "no egress policy the allow would cancel" "closed: allow-dns-egress, default-deny" check no-pods-yet
-  refuses "the same in a namespace with no pod yet" "no egress policy the allow would cancel" "no-pods-yet: allow-dns-egress, default-deny" check closed
-  refuses "a namespace named as isolated that has no default deny" "no namespace left out" "^      apps$" check "closed no-pods-yet apps"
+  echo "== the checks, before anything is applied"
+  passes "the provider's firewall is known for what it is, nothing else stands in the way" check runner
+  HOSTS=yes passes "the same with the nodes included" check runner
+  passes "ORCE found, nothing that adds to the policy" check edge
+  refuses "nothing is installed yet" "the whole part is installed" "ztd-egress.runner: not there" check-installed runner
+  refuses "nothing is installed yet" "the whole part is installed" "xfsc-orce-no-zone-b-edge: not there" check-installed edge
+  LABEL=app=absent refuses "no pod with ORCE's label" "ORCE's pods" "none found" check runner
+  firewall "role == 'hostendpoint'" "[{action: Deny, destination: {nets: [192.0.2.0/24]}}, {action: Allow}]" | calicoctl apply -f - >/dev/null
+  refuses "a cluster-node-firewall that also denies" "no other policy" "its egress rules are not all Allow" check runner
+  firewall "all()" "[{action: Allow}]" | calicoctl apply -f - >/dev/null
+  refuses "a cluster-node-firewall that selects more than the nodes" "no other policy" "its selector is all()" check runner
+  firewall "role == 'hostendpoint'" "[{action: Allow}]" "namespaceSelector: 'all()'" | calicoctl apply -f - >/dev/null
+  refuses "a cluster-node-firewall with a field nobody judged" "no other policy" "namespaceSelector" check edge
+  firewall "role == 'hostendpoint'" "[{action: Allow}]" | calicoctl apply -f - >/dev/null
+  k -n apps label pod same-label role=hostendpoint >/dev/null
+  refuses "a pod that carries the label the firewall selects" "no other policy" "pod apps/same-label" check runner
+  k -n apps label pod same-label role- >/dev/null
+  k -n apps create deployment sleeper --image="$WHOAMI_IMAGE" --replicas=0 >/dev/null
+  k -n apps patch deployment sleeper --type merge -p '{"spec":{"template":{"metadata":{"labels":{"role":"hostendpoint"}}}}}' >/dev/null
+  refuses "a workload without pods whose template carries it" "no other policy" "Deployment apps/sleeper" check runner
+  k -n apps delete deployment sleeper >/dev/null
   calicoctl apply -f - >/dev/null <<'POLICY'
 apiVersion: projectcalico.org/v3
 kind: GlobalNetworkPolicy
 metadata: {name: somebody-elses}
 spec: {order: 1, selector: "app == 'none'", types: [Egress], egress: [{action: Allow}]}
 POLICY
-  refuses "another Calico egress policy" "no other policy" "(global)/somebody-elses order=1" check "closed no-pods-yet"
-  refuses "the same, for the policy that closes zone B's entry" "no other policy" "(global)/somebody-elses order=1" check_edge
+  refuses "a Calico egress policy nobody knows" "no other policy" "(global)/somebody-elses order=1" check runner
+  refuses "a Calico egress policy nobody knows" "no other policy" "(global)/somebody-elses order=1" check edge
+  if policy apply runner >"$work/policy.txt" 2>&1 || [ -n "$(parts)" ]; then bad "apply went on past a check that fails"; show
+  else good "apply runner writes nothing when its check fails"; fi
   calicoctl delete globalnetworkpolicy somebody-elses >/dev/null
+  calicoctl apply -f - >/dev/null <<'POLICY'
+apiVersion: projectcalico.org/v3
+kind: Tier
+metadata: {name: somebody-elses}
+spec: {order: 50}
+POLICY
+  refuses "a tier nobody knows" "no tier but Calico's own" "somebody-elses order=50" check runner
+  calicoctl delete tier somebody-elses >/dev/null
   k apply -f - >/dev/null <<'POLICY'
 apiVersion: policy.networking.k8s.io/v1alpha1
 kind: AdminNetworkPolicy
@@ -427,44 +585,26 @@ spec:
   subject: {namespaces: {matchLabels: {none: "true"}}}
   egress: [{action: Allow, to: [{namespaces: {}}]}]
 POLICY
-  refuses "an AdminNetworkPolicy with egress rules" "no other policy" "adminnetworkpolicies/somebody-elses" check "closed no-pods-yet"
-  refuses "the same, for the policy that closes zone B's entry" "no other policy" "adminnetworkpolicies/somebody-elses" check_edge
+  refuses "an AdminNetworkPolicy with egress rules" "no other policy" "adminnetworkpolicies/somebody-elses" check runner
   k delete adminnetworkpolicies.policy.networking.k8s.io somebody-elses >/dev/null
-  passes "the namespaces with a default deny of their own named" check "closed no-pods-yet"
-
-  render "closed no-pods-yet" >"$work/proposed.yaml"
-  python3 -I - "$work" <<'PY'
-import re, sys
-rest, deny = open(f"{sys.argv[1]}/proposed.yaml").read().split("\n---\n")
-open(f"{sys.argv[1]}/deny.yaml", "w").write(deny)
-unscoped, n = re.subn(r"(?m)^  namespaceSelector: .*\n", "", rest)
-assert n == 1
-open(f"{sys.argv[1]}/unscoped.yaml", "w").write(unscoped)
-PY
-  echo "== the check of the policy that closes zone B's entry, before it is applied"
-  passes "ORCE found, nothing that adds to the policy" check_edge
-  refuses "no pod with ORCE's label" "ORCE's pods" "none found" check_edge "" app=absent
-  refuses "the address given and the policy not installed" "the policy is installed" "" check_edge "$edge/32"
   pod xfsc-orce-dev orce-on-host "app: xfsc-orce" true | k apply -f - >/dev/null
-  refuses "a pod of ORCE on the host network" "no pod of ORCE on the host network" "xfsc-orce-dev/orce-on-host" check_edge
+  refuses "a pod of ORCE on the host network" "no pod of ORCE on the host network" "xfsc-orce-dev/orce-on-host" check edge
   k -n xfsc-orce-dev delete pod orce-on-host >/dev/null
+
+  echo "== zone B's entry, closed to ORCE"
   expect "from ORCE's own container, node -> zone B's entry" connect "$(from_orce "$edge")"
   # One connection opened before the policy and used again 30 s later, after it.
-  k -n xfsc-orce-dev exec orce -c curl -- curl -s --rate 2/m -w '%{http_code} new=%{num_connects}\n' -o /dev/null "http://$edge:443/" -o /dev/null "http://$edge:443/" >"$work/held-edge.txt" 2>&1 &
+  k -n xfsc-orce-dev exec orce -c curl -- curl -s --rate 2/m -w '%{http_code} new=%{num_connects}\n' -o /dev/null "http://$edge:443/" -o /dev/null "http://$edge:443/" >"$work/held-edge.txt" 2>/dev/null &
   held=$!
-  sleep 5
-  render_edge >"$work/zone-b-edge.yaml"
-  echo "== applied: kubectl apply -f zone-b-edge.yaml"
-  k apply --dry-run=server -f "$work/zone-b-edge.yaml"
-  k apply -f "$work/zone-b-edge.yaml"; settle
+  sleep 3
+  passes "from the check to the installed policy" apply edge
   wait "$held" || true
   expect "a connection from ORCE to zone B's entry opened before the policy, used after it (limit)" "200 new=1,200 new=0" "$(paste -sd, "$work/held-edge.txt")"
   matrix_in 1
   expect "from ORCE's own container, node -> zone B's entry" timeout "$(from_orce "$edge")"
   expect "from ORCE's own container, node -> runner" connect "$(from_orce "$runner")"
-  passes "the policy in place is the one rendered" check_edge "$edge/32"
-  refuses "installed for another address of zone B's entry" "the installed policy" "" check_edge 192.0.2.1/32
-  refuses "installed, and no address to compare it with" "the installed policy" "ZONE_B_EDGE_CIDR is needed" check_edge
+  quietly "again, on what is there already" apply edge
+  EDGE_AT=192.0.2.1/32 refuses "installed for another address of zone B's entry" "the whole part is installed" "not as rendered" check-installed edge
   # What another policy allows ORCE adds up with ours.
   k apply -f - >/dev/null <<'POLICY'
 apiVersion: networking.k8s.io/v1
@@ -473,8 +613,8 @@ metadata: {name: allow-all-egress, namespace: xfsc-orce-dev}
 spec: {podSelector: {}, policyTypes: [Egress], egress: [{}]}
 POLICY
   settle
-  expect "with another NetworkPolicy that allows ORCE everything, ORCE -> zone B's entry" open "$(connect xfsc-orce-dev orce "http://$edge:443/")"
-  refuses "another egress policy that selects ORCE's pods" "no other egress policy" "allow-all-egress" check_edge "$edge/32"
+  expect "with another NetworkPolicy that allows ORCE everything, ORCE -> zone B's entry (limit)" open "$(connect xfsc-orce-dev orce "http://$edge:443/")"
+  refuses "another egress policy that selects ORCE's pods" "no other egress policy" "allow-all-egress: selects them now" check edge
   k -n xfsc-orce-dev delete networkpolicy allow-all-egress >/dev/null
   # The same policy for a version of ORCE that does not run yet: the block holds today, not after a rollout.
   k apply -f - >/dev/null <<'POLICY'
@@ -483,113 +623,154 @@ kind: NetworkPolicy
 metadata: {name: next-version, namespace: xfsc-orce-dev}
 spec: {podSelector: {matchLabels: {app: xfsc-orce, track: next}}, policyTypes: [Egress], egress: [{}]}
 POLICY
-  settle
-  expect "with a policy for ORCE's next version only, ORCE -> zone B's entry" refused "$(connect xfsc-orce-dev orce "http://$edge:443/")"
-  refuses "an egress policy that could select ORCE's later pods" "no other egress policy" "next-version: could select" check_edge "$edge/32"
+  refuses "an egress policy that could select ORCE's later pods" "no other egress policy" "next-version: could select" check edge
   k -n xfsc-orce-dev delete networkpolicy next-version >/dev/null
-  # Calico also has objects of a namespace that name addresses: the rule for every namespace must not take one in.
-  calicoctl apply -f - <<POLICY
+  # A Calico object that names the address, with the label Calico gives pods: a rule for every namespace would take it in.
+  calicoctl apply -f - >/dev/null <<POLICY
 apiVersion: projectcalico.org/v3
 kind: NetworkSet
-metadata: {name: names-the-entry, namespace: apps, labels: {any: label}}
+metadata: {name: names-the-entry, namespace: apps}
 spec: {nets: ["$edge/32"]}
 POLICY
-  settle
-  expect "with a Calico NetworkSet that holds the address in some namespace, ORCE -> zone B's entry" refused "$(connect xfsc-orce-dev orce "http://$edge:443/")"
-  # With the label Calico gives the pods themselves, it is taken in: whoever may write that object can reopen the address.
   k -n apps label networksets.crd.projectcalico.org names-the-entry projectcalico.org/orchestrator=k8s >/dev/null; settle
-  expect "the same NetworkSet with the label Calico gives pods (limit), ORCE -> zone B's entry" open "$(connect xfsc-orce-dev orce "http://$edge:443/")"
-  calicoctl delete networkset names-the-entry --namespace=apps >/dev/null; settle
+  expect "with a Calico NetworkSet that passes the address off as a pod, ORCE -> zone B's entry" refused "$(connect xfsc-orce-dev orce "http://$edge:443/")"
+  calicoctl delete networkset names-the-entry --namespace=apps >/dev/null
 
-  calicoctl apply -f "$work/deny.yaml" >/dev/null; settle
-  matrix_in 2
-  calicoctl apply -f "$work/unscoped.yaml" >/dev/null; settle
-  matrix_in 3
-  calicoctl delete globalnetworkpolicy ztd-runner-egress-deny >/dev/null
-  calicoctl delete globalnetworkpolicy ztd-runner-egress-rest >/dev/null
-  settle
-  # One connection opened before the policies and used again 30 s later, after them.
-  k -n apps exec other -- curl -s --rate 2/m -w '%{http_code} new=%{num_connects}\n' -o /dev/null "http://$runner:443/" -o /dev/null "http://$runner:443/" >"$work/held.txt" 2>&1 &
+  echo "== the runner, refused to every pod but ORCE's"
+  # One connection of another workload, opened before the policy, used after it, and again after the runner restarted.
+  k -n apps exec other -- curl -sk --rate 2/m --connect-timeout 4 -w '%{http_code} new=%{num_connects}\n' \
+    -o /dev/null "https://$runner/" -o /dev/null "https://$runner/" -o /dev/null "https://$runner/" >"$work/held.txt" 2>/dev/null &
   held=$!
-  sleep 5
-  echo "== applied: calicoctl apply -f proposed.yaml"
-  calicoctl apply -f "$work/proposed.yaml"; settle
+  since=$SECONDS
+  sleep 2
+  passes "from the check to the installed tier and policy" apply runner
+  [ $((SECONDS - since)) -lt 28 ] || echo "note  the apply took longer than the pause of the held connection"
+  while [ $((SECONDS - since)) -lt 40 ]; do sleep 1; done
+  docker restart ztd-re-runner >/dev/null
+  [ "$(address ztd-re-runner)" = "$runner" ] || die "the runner came back at another address"
   wait "$held" || true
-  if [ "$(paste -sd, "$work/held.txt")" = "200 new=1,200 new=0" ]; then echo "ok    a connection to the runner opened before the policies still carries a request after them (limit)"
-  else echo "FAIL  the connection opened before the policies: $(paste -sd, "$work/held.txt")"; fail=1; fi
+  expect "a connection of another workload opened before the policy: used after it (limit), then, the runner restarted" \
+    "404 new=1,404 new=0,000" "$(paste -sd, "$work/held.txt" | sed 's/,000 new=[0-9]*$/,000/')"
+  matrix_in 2
+  echo "== the reset calls: ORCE's reach both services, nobody else's reach either"
+  reset_allowed "ORCE" xfsc-orce-dev orce
+  reset_refused "other workload" apps other ztd-egress.runner
+  reset_refused "other workload on the second node" apps other-node ztd-egress.runner
+  reset_refused "the other ORCE" ztd-orce orce ztd-egress.runner
+  reset_refused "neighbour in ORCE's namespace" xfsc-orce-dev neighbour ztd-egress.runner
+  reset_allowed "host-network pod (limit, HOST_ENDPOINTS=no)" apps host-network
+  echo "== a default deny of egress added after the policy keeps its meaning"
+  expect "before it: pod -> other external" open "$(connect late later "http://$other:443/")"
+  default_deny late | k apply -f - >/dev/null; settle
+  expect "after it: pod -> other external" refused "$(connect late later "http://$other:443/")"
+  expect "after it: pod -> runner" refused "$(connect late later "https://$runner/")"
+  k -n late delete networkpolicy default-deny allow-dns-egress >/dev/null
+  RUNNER_AT=192.0.2.1/32 refuses "installed for another runner address" "the whole part is installed" "ztd-egress.runner: not as rendered" check-installed runner
+  HOSTS=yes refuses "installed without the nodes, which are wanted" "the part is installed whole or not at all" "ztd-egress.runner-hosts: not there" check runner
+
+  echo "== and to the nodes, by completing what is there"
+  HOSTS=yes passes "the policy for the nodes added to the rest" apply runner
+  settle
+  matrix_in 3
+  reset_allowed "ORCE" xfsc-orce-dev orce
+  reset_refused "host-network pod" apps host-network ztd-egress.runner-hosts
+  reset_refused "host-network pod on the second node" apps host-network-node ztd-egress.runner-hosts
+  refuses "installed with the nodes, which are not wanted" "the whole part is installed" "ztd-egress.runner-hosts: not as rendered" check-installed runner
+  HOSTS=yes quietly "the whole part" check-installed runner
+  quietly "the two parts together" check-installed edge
+  HOSTS=yes policy render runner | sed "s/${runner//./\\.}/<runner>/g; s/${znode//./\\.}/<zone A node>/g" >"$out/runner.yaml"
+  policy render edge | sed "s/${edge//./\\.}/<edge>/g" >"$out/zone-b-edge.yaml"
+
+  echo "== withdrawal of both"
+  passes "from the whole part to nothing" withdraw runner
+  passes "from the whole part to nothing" withdraw edge
+  quietly "again, with nothing there" withdraw runner
+  settle
   matrix_in 4
-  for ns in closed backends; do
-    result="$(connect "$ns" isolated "http://$other:443/")"
-    if [ "$result" = refused ]; then echo "ok    namespace $ns (default deny) -> other external: refused"
-    else echo "FAIL  namespace $ns (default deny) -> other external: $result"; fail=1; fi
-  done
-  passes "the policies in place are the ones rendered" check "closed no-pods-yet" app=xfsc-orce "$runner/32"
-  refuses "installed for another runner address" "the installed policies" "ztd-runner-egress-deny" check "closed no-pods-yet" app=xfsc-orce 192.0.2.1/32
-  refuses "installed before a namespace was named" "the installed policies" "ztd-runner-egress-rest" check "closed no-pods-yet plane" app=xfsc-orce "$runner/32"
-  passes "the three policies together" check_edge "$edge/32"
-  echo "== the other orders: the runner's policies without the one for zone B's entry, and that one applied after them"
-  k -n xfsc-orce-dev delete networkpolicy xfsc-orce-no-zone-b-edge; settle
-  for to in "$runner" "$other" "$edge"; do
-    expect "the runner's policies alone: ORCE -> $to" open "$(connect xfsc-orce-dev orce "http://$to:443/")"
-  done
-  k apply -f "$work/zone-b-edge.yaml"; settle
-  expect "applied after the runner's: ORCE -> zone B's entry" refused "$(connect xfsc-orce-dev orce "http://$edge:443/")"
-  expect "applied after the runner's: ORCE -> runner" open "$(connect xfsc-orce-dev orce "http://$runner:443/")"
-  expect "applied after the runner's: other workload -> runner" refused "$(connect apps other "http://$runner:443/")"
-  echo "== rollback of the runner's policies: the deny first, then the allow"
-  calicoctl delete globalnetworkpolicy ztd-runner-egress-deny
-  calicoctl delete globalnetworkpolicy ztd-runner-egress-rest; settle
-  expect "the runner's policies removed: ORCE -> zone B's entry" refused "$(connect xfsc-orce-dev orce "http://$edge:443/")"
-  expect "the runner's policies removed: other workload -> runner" open "$(connect apps other "http://$runner:443/")"
+  reset_allowed "other workload" apps other
 
-  # All three on one pod. Rendered as proposed, no pod is selected by both kinds. This pod is: it carries the
-  # label the policy for zone B's entry selects, and not the one the runner's policies are rendered with here
-  # (the other form of ORCE's label, the one of deployment/helm/orce).
-  echo "== a pod that all three select: the runner's policies rendered for app.kubernetes.io/name=orce"
-  pod xfsc-orce-dev half "app: xfsc-orce" | k apply -f - >/dev/null
-  k -n xfsc-orce-dev wait --for=condition=Ready pod/half --timeout=120s >/dev/null; settle
-  expect "before the runner's policies: that pod -> runner" open "$(connect xfsc-orce-dev half "http://$runner:443/")"
-  expect "before the runner's policies: that pod -> zone B's entry" refused "$(connect xfsc-orce-dev half "http://$edge:443/")"
-  RUNNER_CIDR="$runner/32" ORCE_NAMESPACE=xfsc-orce-dev ORCE_LABEL=app.kubernetes.io/name=orce ISOLATED_NAMESPACES="closed no-pods-yet" \
-    scripts/orce-runner-egress/policy.sh render >"$work/other-label.yaml"
-  calicoctl apply -f "$work/other-label.yaml" >/dev/null; settle
-  expect "deny (100) before the NetworkPolicy's allow (1000): that pod -> runner" refused "$(connect xfsc-orce-dev half "http://$runner:443/")"
-  expect "allow (2000) after the NetworkPolicy (1000), which it reopens: that pod -> zone B's entry" open "$(connect xfsc-orce-dev half "http://$edge:443/")"
-  refuses "the runner's policies rendered for another ORCE than the one closed to zone B" "the runner's policies, where installed, leave this ORCE out" "ztd-runner-egress-rest" check_edge "$edge/32"
-  refuses "the same, from the runner's side" "no egress policy the allow would cancel" "xfsc-orce-dev: xfsc-orce-no-zone-b-edge" check "closed no-pods-yet" app.kubernetes.io/name=orce "$runner/32"
-  expect "selected by app.kubernetes.io/name=orce: ORCE -> runner" open "$(connect xfsc-orce-dev orce "http://$runner:443/")"
-  expect "selected by app.kubernetes.io/name=orce: ORCE -> zone B's entry" refused "$(connect xfsc-orce-dev orce "http://$edge:443/")"
-  expect "selected by app.kubernetes.io/name=orce: neighbour -> runner" refused "$(connect xfsc-orce-dev neighbour "http://$runner:443/")"
-  expect "selected by app.kubernetes.io/name=orce: neighbour -> other external" open "$(connect xfsc-orce-dev neighbour "http://$other:443/")"
-  calicoctl delete globalnetworkpolicy ztd-runner-egress-deny >/dev/null
-  calicoctl delete globalnetworkpolicy ztd-runner-egress-rest >/dev/null
-  k -n xfsc-orce-dev delete pod half >/dev/null
+  echo "== writes that fail, and parts left half done; three pods keep trying all the while"
+  watch other apps other "http://$other:443/"
+  watch orce xfsc-orce-dev orce "https://$runner/"
+  watch closed closed isolated "http://$other:443/"
+  for object in tier_ztd-egress.yaml globalnetworkpolicy_ztd-egress.runner.yaml globalnetworkpolicy_ztd-egress.runner-hosts.yaml; do
+    for when in early late; do
+      echo "$when $object" >"$work/fail"
+      if HOSTS=yes policy apply runner >"$work/policy.txt" 2>&1; then bad "apply passed although the write of $object failed ($when)"; show
+      else expect "apply fails at $object ($when): what is left" "" "$(parts)"; fi
+    done
+  done
+  rm "$work/fail"
+  HOSTS=yes policy render runner >"$work/runner.yaml"
+  python3 -I - "$work" <<'PY'
+import sys
+for name, doc in zip(("tier", "runner", "hosts"), open(f"{sys.argv[1]}/runner.yaml").read().split("\n---\n")):
+    open(f"{sys.argv[1]}/{name}.yaml", "w").write(doc + "\n")
+PY
+  for left in "tier" "tier runner" "tier hosts"; do
+    for then in apply withdraw; do
+      for f in $left; do calicoctl apply -f "$work/$f.yaml" >/dev/null; done
+      if HOSTS=yes policy check runner >"$work/policy.txt" 2>&1; then bad "check passes with only $left there"; show; fi
+      HOSTS=yes quietly "with only $left there" "$then" runner
+      [ "$then" = withdraw ] || HOSTS=yes quietly "whole again" check-installed runner
+      HOSTS=yes quietly "from there" withdraw runner
+      expect "what is left" "" "$(parts)"
+    done
+  done
+  # The tier gone from under its policies, by a hand or a provider: Calico ignores them, nothing is cut.
+  HOSTS=yes quietly "the whole part" apply runner
+  k delete tiers.crd.projectcalico.org ztd-egress >/dev/null; settle
+  expect "the policies without their tier: other workload -> other external" open "$(connect apps other "http://$other:443/")"
+  HOSTS=yes refuses "the tier is gone" "the part is installed whole or not at all" "ztd-egress: not there" check runner
+  HOSTS=yes quietly "with the tier gone" apply runner
+  settle
+  expect "the tier written again: other workload -> runner" refused "$(connect apps other "https://$runner/")"
+  for object in "globalnetworkpolicy ztd-egress.runner-hosts" "globalnetworkpolicy ztd-egress.runner " "tier ztd-egress"; do
+    for when in early late; do
+      HOSTS=yes quietly "the whole part" apply runner
+      echo "$when delete $object" >"$work/fail"
+      if policy withdraw runner >"$work/policy.txt" 2>&1; then bad "withdraw passed although the removal of $object failed ($when)"; show
+      else good "withdraw fails at ${object% } ($when), leaving: $(parts | sed 's/^$/nothing/')"; fi
+      rm "$work/fail"
+      quietly "from there" withdraw runner
+      expect "what is left" "" "$(parts)"
+    done
+  done
+  watched "another workload's other egress, all the while" other apps other none
+  watched "ORCE -> runner, all the while" orce xfsc-orce-dev orce none
+  watched "a namespace with a default deny -> other external, all the while" closed closed isolated all
 
-  echo "== rollback of the policy for zone B's entry"
-  k -n xfsc-orce-dev delete networkpolicy xfsc-orce-no-zone-b-edge; settle
-  matrix_in 5
-  refuses "no pod with ORCE's label" "ORCE's pods" "none found" check "closed no-pods-yet" app=absent
+  echo "== the other ORCE as the one that calls the runner, and zone B's entry closed to the first one"
+  quietly "for the first ORCE" apply edge
+  IN=ztd-orce LABEL=app.kubernetes.io/name=orce quietly "for the other ORCE" apply runner
+  settle
+  expect "the other ORCE -> runner" open "$(connect ztd-orce orce "https://$runner/")"
+  reset_refused "the first ORCE" xfsc-orce-dev orce ztd-egress.runner
+  expect "the first ORCE -> zone B's entry" refused "$(connect xfsc-orce-dev orce "http://$edge:443/")"
+  quietly "beside a runner part made for the other ORCE" check-installed edge
+  quietly "at the end" withdraw runner
+  quietly "at the end" withdraw edge
+  expect "objects of ours left in the cluster" ",0" "$(parts),$(k get networkpolicies -A -o name | grep -c zone-b-edge || true)"
 } >&"$log" 2>&1
 exec {log}>&-
 wait "$logger"
 
 {
   printf '| Connection |'; printf ' %s |' "${states[@]}"; echo
-  echo "|---|---|---|---|---|---|---|"
+  echo "|---|---|---|---|---|---|"
   for row in "${matrix[@]}"; do
     name="${row%|*}"; printf '| %s |' "$name"
     for s in "${states[@]}"; do printf ' %s |' "${got["$name|$s"]}"; done
     echo
   done
 } >"$out/matrix.md"
-sed "s/${runner//./\\.}/<runner>/g" "$work/proposed.yaml" >"$out/proposed.yaml"
-sed "s/${edge//./\\.}/<edge>/g" "$work/zone-b-edge.yaml" >"$out/zone-b-edge.yaml"
 {
   echo "date: $(date -u +%FT%TZ)"
   echo "commit: $(git rev-parse HEAD)$([ -z "$(git status --porcelain)" ] || echo ' with uncommitted changes')"
-  echo "kubernetes: $(k version -o json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["serverVersion"]["gitVersion"])')"
+  echo "kubernetes: $(k version -o json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["serverVersion"]["gitVersion"])'), 2 nodes"
   echo "calico: $(k -n kube-system get daemonset calico-node -o jsonpath='{.spec.template.spec.containers[0].image}')"
-  echo "ip pool: $(k get ippools.crd.projectcalico.org -o jsonpath='{.items[0].spec.ipipMode} ipip, natOutgoing {.items[0].spec.natOutgoing}')"
+  echo "ip pool: $(k get ippools.crd.projectcalico.org -o jsonpath='{.items[0].spec.ipipMode} ipip, natOutgoing {.items[0].spec.natOutgoing}'), WireGuard on $wireguard nodes"
+  echo "tiers: $(k get tiers.crd.projectcalico.org -o jsonpath='{range .items[*]}{.metadata.name}={.spec.order} {end}')"
   echo "traefik: $(k -n ztd-edge get deployment traefik -o jsonpath='{.spec.template.spec.containers[0].image}')"
   echo "duration: $((SECONDS - started)) s"
   echo "verdict: $([ "$fail" = 0 ] && echo pass || echo fail)"
