@@ -8,9 +8,14 @@ to no cluster.**
 | `runner`: the scenario-hook runner, [for ORCE only](#the-runner-for-orce-only) | `policy.yaml` | a Calico tier of its own, with one policy for the pods and one for the nodes |
 | `edge`: zone B's public entry, [closed to ORCE](#zone-bs-entry-closed-to-orce) | `zone-b-edge.yaml` | one Kubernetes NetworkPolicy |
 
-Either can be there without the other, in any order, and for the same ORCE or not. The IONOS cluster has
-two ORCEs: one in `xfsc-orce-dev` (`app=xfsc-orce`) and the one of `deployment/helm/orce` in `ztd-orce`
-(`app.kubernetes.io/name=orce`). Each part is made for one of them, by `ORCE_NAMESPACE` and `ORCE_LABEL`.
+Either can be there without the other, in any order. Both are for one ORCE, the one that calls the runner: the
+Deployment `xfsc-orce` in `xfsc-orce-dev` (`app=xfsc-orce`). `policy.sh` holds that namespace and label and refuses
+others. `REHEARSAL=1` lifts that only on the kind cluster of the rehearsal, which the script recognises by its
+nodes; on any other cluster the script stops.
+
+The cluster has a second ORCE, the one of `deployment/helm/orce` in `ztd-orce`. Nothing is written in its
+namespace and it keeps all its egress, zone B's entry included, but for one destination: like every other
+pod, it is refused the runner once that part is applied.
 
 ## Commands
 
@@ -26,7 +31,7 @@ environment. The addresses are given at install and never committed.
 | `withdraw` | removes the part from any state, and reads that nothing of it is left |
 
 ```bash
-export KUBE_CONTEXT=<context> ORCE_NAMESPACE=<namespace> ORCE_LABEL=<key>=<value>
+export KUBE_CONTEXT=<context>
 export RUNNER_CIDR=<address>/32 HOST_ENDPOINTS=yes                         # runner
 export RUNNER_NODE_CIDRS="<zone A node>/32 ..." RUNNER_NODE_PORT=<port>    # runner, the NodePort path
 export ZONE_B_EDGE_CIDR=<address>/32                                       # edge

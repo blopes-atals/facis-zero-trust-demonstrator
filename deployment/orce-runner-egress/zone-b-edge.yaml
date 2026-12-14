@@ -1,7 +1,7 @@
 # Egress of ORCE's pods: everything except the address of zone B's public entry. For the cluster ORCE
 # runs on (the IONOS cluster); rehearsed on kind, not applied anywhere (README.md).
-# A template: scripts/orce-runner-egress/policy.sh render edge fills the @...@ values. The address is
-# given at install and never committed.
+# A template: scripts/orce-runner-egress/policy.sh render edge fills the @...@ values. ORCE is fixed there:
+# app=xfsc-orce in xfsc-orce-dev. The address is given at install and never committed.
 #
 # A Kubernetes NetworkPolicy only allows: a pod it selects loses what no policy allows it. So this one
 # allows every destination but one. It selects ORCE's pods only, every other pod keeps its egress. Any

@@ -1,7 +1,7 @@
 # Egress to the scenario-hook runner: ORCE only. For a cluster whose CNI is Calico with tiers (v3.30.7 on
 # the IONOS cluster); proposed, not applied anywhere (README.md).
-# A template: scripts/orce-runner-egress/policy.sh render runner fills the @...@ values. The addresses
-# are given at install and never committed.
+# A template: scripts/orce-runner-egress/policy.sh render runner fills the @...@ values. ORCE is fixed
+# there: app=xfsc-orce in xfsc-orce-dev. The addresses are given at install and never committed.
 #
 # A tier of its own, read before every other one. Its policies only refuse the runner and pass everything
 # else on (Pass, never Allow), so whatever decides the rest today, or is added later, still decides it:
@@ -19,7 +19,7 @@ spec:
   order: 100
   defaultAction: Pass
 ---
-# Every pod except ORCE's.
+# Every pod except ORCE's, the pods of the cluster's other ORCE (ztd-orce) included.
 apiVersion: projectcalico.org/v3
 kind: GlobalNetworkPolicy
 metadata:

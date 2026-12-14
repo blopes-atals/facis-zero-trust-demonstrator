@@ -93,12 +93,14 @@ if [ -n "\$fail" ]; then
 fi
 exec "$work/calicoctl" "\$@"
 FLAKY
-# And its kubectl, which fails the read that $work/fail-read names.
+# And its kubectl, which fails the read that $work/fail-read names, and answers as the nodes of another
+# cluster while $work/elsewhere is there.
 mkdir "$work/bin"
 cat >"$work/bin/kubectl" <<FLAKY
 #!/bin/sh
 fail="\$(cat "$work/fail-read" 2>/dev/null)"
 if [ -n "\$fail" ]; then case "\$*" in *"\$fail"*) echo "kubectl: a failure of the rehearsal's making" >&2; exit 1 ;; esac; fi
+if [ -e "$work/elsewhere" ]; then case "\$*" in *"get nodes"*providerID*) echo "ionos://somebody-elses"; exit 0 ;; esac; fi
 exec "$(command -v kubectl)" "\$@"
 FLAKY
 chmod +x "$work/flaky" "$work/bin/kubectl"
@@ -474,7 +476,7 @@ matrix_in() { # matrix_in <state index>
 }
 # policy.sh with the values of this rig; a case sets the one it changes before the call.
 policy() {
-  PATH="$work/bin:$PATH" KUBE_CONTEXT="$context" CALICOCTL="$work/flaky" REHEARSAL=1 \
+  PATH="$work/bin:$PATH" KUBE_CONTEXT="$context" CALICOCTL="$work/flaky" REHEARSAL="${SWITCH-1}" \
     ORCE_NAMESPACE="${IN:-xfsc-orce-dev}" ORCE_LABEL="${LABEL:-app=xfsc-orce}" HOST_ENDPOINTS="${HOSTS:-no}" \
     RUNNER_CIDR="${RUNNER_AT:-$runner/32}" RUNNER_NODE_CIDRS="${NODES-$znode/32}" RUNNER_NODE_PORT="${NODE_PORT-$node_port}" \
     ZONE_B_EDGE_CIDR="${EDGE_AT:-$edge/32}" scripts/orce-runner-egress/policy.sh "$@"
@@ -486,6 +488,12 @@ passes() { # passes <what> <policy.sh arguments...>
 }
 quietly() { # quietly <what> <policy.sh arguments...>: passes, its output only when it does not
   if policy "${@:2}" >"$work/policy.txt" 2>&1; then good "$2 $3: $1"; else bad "$2 $3 should pass: $1"; show; fi
+}
+guarded() { # guarded <what> <why> <policy.sh arguments...>: stopped before anything is written, or read beyond the nodes
+  local rc=0
+  policy "${@:3}" >"$work/policy.txt" 2>&1 || rc=$?
+  if [ "$rc" = 2 ] && [ "$(wc -l <"$work/policy.txt")" = 1 ] && grep -qF "policy.sh: $2" "$work/policy.txt"; then good "$3 $4 stops: $1"
+  else bad "$3 $4 did not stop: $1"; show; fi
 }
 refuses() { # refuses <what> <the line it must fail on> <what it must name> <policy.sh arguments...>: that line alone
   if policy "${@:4}" >"$work/policy.txt" 2>&1; then bad "$4 $5 passed: $1"
@@ -563,6 +571,23 @@ logger=$!
   reset_allowed "other workload" apps other
 
   echo "== the checks, before anything is applied"
+  # ORCE is fixed: the rendering names it by itself, and only this cluster may be given another one.
+  if [ "$(policy render runner 2>&1 | grep -c "namespace == 'xfsc-orce-dev' && app == 'xfsc-orce'")" = 1 ]; then good "render runner names the ORCE that calls it by itself"
+  else bad "render runner does not name the ORCE that calls it"; fi
+  for p in runner edge; do
+    for m in render check check-installed apply withdraw; do
+      IN=ztd-orce LABEL=app.kubernetes.io/name=orce SWITCH="" guarded "the other ORCE, without REHEARSAL" "ORCE is app=xfsc-orce in xfsc-orce-dev" "$m" "$p"
+    done
+    IN=ztd-orce LABEL=app.kubernetes.io/name=orce guarded "the other ORCE, with REHEARSAL=1" "ORCE is app=xfsc-orce in xfsc-orce-dev" render "$p"
+    # The same cluster, whose nodes now say they are somebody else's.
+    touch "$work/elsewhere"
+    for m in check check-installed apply withdraw; do
+      IN=ztd-orce LABEL=app.kubernetes.io/name=orce guarded "the other ORCE, with REHEARSAL=1 on another cluster" "REHEARSAL=1 is for the rehearsal's own kind cluster" "$m" "$p"
+    done
+    guarded "REHEARSAL=1 on another cluster, the right ORCE" "REHEARSAL=1 is for the rehearsal's own kind cluster" apply "$p"
+    rm "$work/elsewhere"
+  done
+  expect "objects of ours after those" ",0" "$(parts),$(k get networkpolicies.networking.k8s.io -A -o name | grep -c zone-b-edge || true)"
   passes "the provider's firewall is known for what it is, nothing else stands in the way" check runner
   HOSTS=yes passes "the same with the nodes included" check runner
   passes "ORCE found, nothing that adds to the policy" check edge

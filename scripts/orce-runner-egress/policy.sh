@@ -20,8 +20,6 @@
 #
 # Values, all from the environment:
 #   KUBE_CONTEXT       the kubectl context; required, no default (not for render)
-#   ORCE_NAMESPACE     the namespace of ORCE
-#   ORCE_LABEL         the label its pods carry, key=value
 #   RUNNER_CIDR        runner: the runner's public IPv4 address as a /32; never commit it
 #   RUNNER_NODE_CIDRS  runner, optional: the addresses of zone A's nodes, /32 each, space-separated, where
 #   RUNNER_NODE_PORT   the Service's NodePort answers as well, and that port
@@ -29,8 +27,13 @@
 #                      provider's host endpoints; no leaves them (the check names them). Required
 #   ZONE_B_EDGE_CIDR   edge: the address of zone B's public entry as a /32; never commit it
 #   CALICOCTL          runner, apply and withdraw: the calicoctl to use, at the cluster's Calico version
-#   REHEARSAL          1 accepts addresses that are not public (a test rig)
-# withdraw needs only KUBE_CONTEXT, and ORCE_NAMESPACE for edge.
+#   REHEARSAL          1 accepts addresses that are not public. On a cluster it is refused unless every node is
+#                      one of the kind cluster of scripts/verify-orce-runner-egress
+# withdraw needs only KUBE_CONTEXT.
+#
+# ORCE is the one that calls the runner: the Deployment xfsc-orce in xfsc-orce-dev. It is fixed here, so a value
+# left in the environment cannot make a policy for the cluster's other ORCE. Only on that kind cluster, with
+# REHEARSAL=1, may ORCE_NAMESPACE and ORCE_LABEL (key=value) name another; render never takes one.
 # Needs python3, and kubectl for everything but render.
 set -euo pipefail
 
@@ -42,9 +45,13 @@ mode="${1:-}" part="${2:-}"
 case "$mode" in render|check|check-installed|apply|withdraw) ;; *) die "$usage" ;; esac
 case "$part" in runner|edge) ;; *) die "$usage" ;; esac
 
-if [ "$mode" != withdraw ] || [ "$part" = edge ]; then : "${ORCE_NAMESPACE:?the namespace of ORCE}"; fi
+orce_namespace=xfsc-orce-dev orce_label=app=xfsc-orce
+ORCE_NAMESPACE="${ORCE_NAMESPACE:-$orce_namespace}" ORCE_LABEL="${ORCE_LABEL:-$orce_label}"
+# REHEARSAL=1 is only a claim here: in_rehearsal asks the cluster, before anything else is read or written.
+if { [ "${REHEARSAL:-}" != 1 ] || [ "$mode" = render ]; } && [ "$ORCE_NAMESPACE $ORCE_LABEL" != "$orce_namespace $orce_label" ]; then
+  die "ORCE is $orce_label in $orce_namespace: unset ORCE_NAMESPACE and ORCE_LABEL"
+fi
 if [ "$mode" != withdraw ]; then
-  : "${ORCE_LABEL:?the label of its pods, key=value}"
   if [ "$part" = runner ]; then
     : "${RUNNER_CIDR:?the address of the runner as a /32}"
     case "${HOST_ENDPOINTS:-}" in yes|no) ;; *) die "HOST_ENDPOINTS must be yes or no: whether the nodes are refused too" ;; esac
@@ -52,7 +59,7 @@ if [ "$mode" != withdraw ]; then
     : "${ZONE_B_EDGE_CIDR:?the address of the zone B entry as a /32}"
   fi
 fi
-export PART="$part" ORCE_NAMESPACE="${ORCE_NAMESPACE:-}" ORCE_LABEL="${ORCE_LABEL:-}" RUNNER_CIDR="${RUNNER_CIDR:-}" \
+export PART="$part" ORCE_NAMESPACE ORCE_LABEL RUNNER_CIDR="${RUNNER_CIDR:-}" \
   RUNNER_NODE_CIDRS="${RUNNER_NODE_CIDRS:-}" RUNNER_NODE_PORT="${RUNNER_NODE_PORT:-}" HOST_ENDPOINTS="${HOST_ENDPOINTS:-}" \
   ZONE_B_EDGE_CIDR="${ZONE_B_EDGE_CIDR:-}" REHEARSAL="${REHEARSAL:-}"
 
@@ -120,6 +127,12 @@ trap 'rm -rf "$work"' EXIT
 # kubeconfig meanwhile moves a write to another cluster than the one that was checked.
 (umask 077; kubectl config view --raw --flatten --minify --context "$KUBE_CONTEXT" >"$work/kubeconfig")
 k() { kubectl --kubeconfig "$work/kubeconfig" --context "$KUBE_CONTEXT" "$@"; }
+in_rehearsal() { # whether every node is one of the rehearsal's kind cluster
+  local ids
+  ids="$(k get nodes -o jsonpath='{range .items[*]}{.spec.providerID}{"\n"}{end}')" || return 1
+  [ -n "$ids" ] && ! grep -qvE '^kind://[a-z]+/ztd-runner-egress/' <<<"$ids"
+}
+if [ "${REHEARSAL:-}" = 1 ]; then in_rehearsal || die "REHEARSAL=1 is for the rehearsal's own kind cluster, and $KUBE_CONTEXT is not it: unset REHEARSAL"; fi
 # calicoctl prefers /etc/calico/calicoctl.cfg and CALICO_* variables to a kubeconfig: it gets a
 # configuration of its own and no environment.
 printf 'apiVersion: projectcalico.org/v3\nkind: CalicoAPIConfig\nmetadata:\nspec: {datastoreType: kubernetes, kubeconfig: "%s"}\n' "$work/kubeconfig" >"$work/calicoctl.cfg"
@@ -178,7 +191,7 @@ withdraw() {
   echo "ok    nothing of this part is left"
 }
 
-echo "note  context $KUBE_CONTEXT${ORCE_NAMESPACE:+, ORCE in namespace $ORCE_NAMESPACE}"
+echo "note  context $KUBE_CONTEXT, ORCE is $ORCE_LABEL in $ORCE_NAMESPACE"
 if [ "$mode" = withdraw ]; then
   [ "$part" = edge ] || need_calicoctl
   withdraw
