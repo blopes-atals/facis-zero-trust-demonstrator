@@ -15,6 +15,10 @@ answer `503 HOOK-STEP-UNAVAILABLE`. Not installed on any zone yet.
 - One public listener, TLS 1.3 only (a TLS 1.2 handshake is refused), certificate for the entry's DNS
   name, behind a `LoadBalancer` whose `loadBalancerSourceRanges` is ORCE's egress range only. The chart
   refuses an empty range list and any range wider than /16 (so never `0.0.0.0/0`).
+- That range is an address every pod of ORCE's cluster leaves through, so on its own it does not tell
+  ORCE from another pod there. Two Calico policies for that cluster, which leave the runner's address to
+  ORCE's pods, are proposed and rehearsed on kind, and not applied
+  (`deployment/orce-runner-egress/README.md`).
 - `Authorization: Bearer <token>`, compared in constant time; the token is a Secret mounted as a file and
   read on every call, so a rotation needs no restart. Missing or wrong: `401 HOOK-UNAUTHENTICATED`.
 - The port is outside mesh mutual TLS (port-level `DISABLE`, as for the zone entry); the pod's own calls

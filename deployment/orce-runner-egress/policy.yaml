@@ -1,0 +1,40 @@
+# Egress to the scenario-hook runner's public address: ORCE only. For a cluster whose CNI is Calico
+# and where no tier is added (the IONOS cluster); proposed, not applied anywhere (README.md).
+# A template: scripts/orce-runner-egress/policy.sh render fills the @...@ values. The runner's address
+# is given at install and never committed.
+#
+# Two policies, because Calico drops what no rule matched for every pod that some egress policy of the
+# default tier selects. With the deny alone, every pod that has no egress policy today would lose all
+# its egress, DNS included. The second policy gives exactly those pods their egress back, after the
+# Kubernetes NetworkPolicies (order 1000), and leaves out the namespaces whose own default deny it
+# would cancel. ORCE is selected by neither: its egress stays as it is.
+#
+# The order in this file is the order to apply in: the allow first, so no pod is without egress in
+# between. Remove in the reverse order.
+apiVersion: projectcalico.org/v3
+kind: GlobalNetworkPolicy
+metadata:
+  name: ztd-runner-egress-rest
+spec:
+  order: 2000
+  # The plane namespaces and the observability backends hold a default deny of their own
+  # (deployment/helm/ztd): they are not selected, so it keeps holding.
+  namespaceSelector: "!has(ztd.facis.io/plane) && ztd.facis.io/role != 'observability-backends'@ISOLATED_NAMESPACES@"
+  selector: "projectcalico.org/orchestrator == 'k8s' && !(projectcalico.org/namespace == '@ORCE_NAMESPACE@' && @ORCE_LABEL_KEY@ == '@ORCE_LABEL_VALUE@')"
+  types: [Egress]
+  egress:
+    - action: Allow
+---
+apiVersion: projectcalico.org/v3
+kind: GlobalNetworkPolicy
+metadata:
+  name: ztd-runner-egress-deny
+spec:
+  # Before the Kubernetes NetworkPolicies, so none of them can open the runner to another pod.
+  order: 100
+  selector: "projectcalico.org/orchestrator == 'k8s' && !(projectcalico.org/namespace == '@ORCE_NAMESPACE@' && @ORCE_LABEL_KEY@ == '@ORCE_LABEL_VALUE@')"
+  types: [Egress]
+  egress:
+    - action: Deny
+      destination:
+        nets: ["@RUNNER_CIDR@"]
