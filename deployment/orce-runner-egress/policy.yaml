@@ -1,37 +1,31 @@
-# Egress to the scenario-hook runner's public address: ORCE only. For a cluster whose CNI is Calico
-# and where no tier is added (the IONOS cluster); proposed, not applied anywhere (README.md).
-# A template: scripts/orce-runner-egress/policy.sh render fills the @...@ values. The runner's address
-# is given at install and never committed.
+# Egress to the scenario-hook runner: ORCE only. For a cluster whose CNI is Calico with tiers (v3.30.7 on
+# the IONOS cluster); proposed, not applied anywhere (README.md).
+# A template: scripts/orce-runner-egress/policy.sh render runner fills the @...@ values. The addresses
+# are given at install and never committed.
 #
-# Two policies, because Calico drops what no rule matched for every pod that some egress policy of the
-# default tier selects. With the deny alone, every pod that has no egress policy today would lose all
-# its egress, DNS included. The second policy gives exactly those pods their egress back, after the
-# Kubernetes NetworkPolicies (order 1000), and leaves out the namespaces whose own default deny it
-# would cancel. ORCE is selected by neither: its egress stays as it is, the policy that closes zone
-# B's entry to it (zone-b-edge.yaml) included, when that one is rendered for the same ORCE.
+# A tier of its own, read before every other one. Its policies only refuse the runner and pass everything
+# else on (Pass, never Allow), so whatever decides the rest today, or is added later, still decides it:
+# the Kubernetes NetworkPolicies and their default denies, or nothing. A pod that no policy here selects,
+# ORCE's, skips the tier.
 #
-# The order in this file is the order to apply in: the allow first, so no pod is without egress in
-# between. Remove in the reverse order.
+# Each object alone changes nothing or refuses the runner: no order of applying or removing them opens
+# or cuts anything else.
 apiVersion: projectcalico.org/v3
-kind: GlobalNetworkPolicy
+kind: Tier
 metadata:
-  name: ztd-runner-egress-rest
+  name: ztd-egress
 spec:
-  order: 2000
-  # The plane namespaces and the observability backends hold a default deny of their own
-  # (deployment/helm/ztd): they are not selected, so it keeps holding.
-  namespaceSelector: "!has(ztd.facis.io/plane) && ztd.facis.io/role != 'observability-backends'@ISOLATED_NAMESPACES@"
-  selector: "projectcalico.org/orchestrator == 'k8s' && !(projectcalico.org/namespace == '@ORCE_NAMESPACE@' && @ORCE_LABEL_KEY@ == '@ORCE_LABEL_VALUE@')"
-  types: [Egress]
-  egress:
-    - action: Allow
+  # Before the tier of the AdminNetworkPolicies (1000) and the default one (1000000).
+  order: 100
+  defaultAction: Pass
 ---
+# Every pod except ORCE's.
 apiVersion: projectcalico.org/v3
 kind: GlobalNetworkPolicy
 metadata:
-  name: ztd-runner-egress-deny
+  name: ztd-egress.runner
 spec:
-  # Before the Kubernetes NetworkPolicies, so none of them can open the runner to another pod.
+  tier: ztd-egress
   order: 100
   selector: "projectcalico.org/orchestrator == 'k8s' && !(projectcalico.org/namespace == '@ORCE_NAMESPACE@' && @ORCE_LABEL_KEY@ == '@ORCE_LABEL_VALUE@')"
   types: [Egress]
@@ -39,3 +33,23 @@ spec:
     - action: Deny
       destination:
         nets: ["@RUNNER_CIDR@"]
+    # @NODE_RULE@
+    - action: Pass
+---
+# The nodes themselves, with their host-network pods, where the provider registers them as host endpoints
+# with this label (HOST_ENDPOINTS=yes). ORCE's own traffic is forwarded, not sent, by the node: untouched.
+apiVersion: projectcalico.org/v3
+kind: GlobalNetworkPolicy
+metadata:
+  name: ztd-egress.runner-hosts
+spec:
+  tier: ztd-egress
+  order: 100
+  selector: "role == 'hostendpoint'"
+  types: [Egress]
+  egress:
+    - action: Deny
+      destination:
+        nets: ["@RUNNER_CIDR@"]
+    # @NODE_RULE@
+    - action: Pass

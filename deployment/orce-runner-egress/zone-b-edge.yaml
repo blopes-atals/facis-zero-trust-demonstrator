@@ -1,13 +1,11 @@
 # Egress of ORCE's pods: everything except the address of zone B's public entry. For the cluster ORCE
 # runs on (the IONOS cluster); rehearsed on kind, not applied anywhere (README.md).
-# A template: scripts/orce-runner-egress/policy.sh render-edge fills the @...@ values. The address is
+# A template: scripts/orce-runner-egress/policy.sh render edge fills the @...@ values. The address is
 # given at install and never committed.
 #
 # A Kubernetes NetworkPolicy only allows: a pod it selects loses what no policy allows it. So this one
-# allows every destination but one. It selects ORCE's pods only, every other pod keeps its egress.
-#
-# Any other policy that allows ORCE that address reopens it, ztd-runner-egress-rest (policy.yaml)
-# included. That one leaves ORCE's pods out, so both files must be rendered with the same ORCE.
+# allows every destination but one. It selects ORCE's pods only, every other pod keeps its egress. Any
+# other NetworkPolicy that allows ORCE that address reopens it.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -18,7 +16,7 @@ spec:
     matchLabels: {"@ORCE_LABEL_KEY@": "@ORCE_LABEL_VALUE@"}
   policyTypes: [Egress]
   egress:
-    # Every pod of the cluster, the cluster DNS and the feed bridge among them.
-    - to: [{namespaceSelector: {}}]
-    # Every other IPv4 address: the nodes, the Kubernetes API, the runner, the rest of the Internet.
+    # Every other IPv4 address. Calico applies it to the addresses of the pods too, so the cluster's DNS,
+    # Services and API stay open. A rule for every namespace (namespaceSelector: {}) would add nothing and
+    # take in a Calico NetworkSet that names the address.
     - to: [{ipBlock: {cidr: 0.0.0.0/0, except: ["@ZONE_B_EDGE_CIDR@"]}}]

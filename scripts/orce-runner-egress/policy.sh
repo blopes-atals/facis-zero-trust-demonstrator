@@ -1,322 +1,456 @@
 #!/usr/bin/env bash
-# The egress policies around ORCE (deployment/orce-runner-egress): the two that leave the scenario-hook
-# runner's public address to ORCE, and the one that closes zone B's public entry to ORCE. Writes nothing
-# to a cluster:
+# The egress policies around ORCE (deployment/orce-runner-egress), in two independent parts:
 #
-#   policy.sh render       prints the two GlobalNetworkPolicies with the values below filled in
-#   policy.sh check        reads the cluster and says whether they fit it: ORCE is found by its labels,
-#                          no egress policy there would be cancelled and no pod cut off, now or later (the
-#                          policies are judged, not only the pods that run), no other policy Calico
-#                          enforces on egress could change the result, and the two policies, when already
-#                          installed, are the ones these values render. Exit 1 when one does not hold.
-#   policy.sh render-edge  prints the NetworkPolicy that closes zone B's entry to ORCE
-#   policy.sh check-edge   reads the cluster and says whether that one holds there: ORCE is found by its
-#                          labels, no other egress policy selects its pods or could select later ones, the
-#                          runner's policies, when installed, leave the same ORCE out, and the policy is
-#                          the one these values render. Exit 1 likewise. Without ZONE_B_EDGE_CIDR it is
-#                          the check before applying; with it, the policy must be installed.
+#   runner  a Calico tier that refuses the scenario-hook runner to everything but ORCE
+#   edge    a Kubernetes NetworkPolicy that closes zone B's public entry to ORCE
+#
+#   policy.sh render <part>           prints the part with the values below filled in
+#   policy.sh check <part>            reads the cluster and says whether the part can be applied there
+#   policy.sh apply <part>            the same check, the writes, then check-installed, all with one copy of
+#                                     the kubeconfig and one rendering; a failed write undoes what this run
+#                                     wrote. Completes a part that was left half applied
+#   policy.sh check-installed <part>  the same check, and the whole part must be there as rendered
+#   policy.sh withdraw <part>         removes it from any state, whole or partial, and reads that it is gone
+#
+# Only apply and withdraw write. Exit 1 when a line says FAIL or a write failed.
+#
+# The checks refuse what they do not know: another tier, another policy Calico enforces on egress, another
+# egress policy for ORCE's pods (edge). One provider policy is known, cluster-node-firewall, and only when
+# its whole spec is the one expected and no workload carries the label it selects (docs of the part).
 #
 # Values, all from the environment:
-#   RUNNER_CIDR          the runner's public IPv4 address as a /32; never commit it. check needs it only
-#                        once the policies are installed, to compare them
-#   ZONE_B_EDGE_CIDR     the address of zone B's public entry, likewise, for render-edge and check-edge
-#   ORCE_NAMESPACE       the namespace of ORCE; the same for all four commands
-#   ORCE_LABEL           the label its pods carry, key=value; the same for all four
-#   ISOLATED_NAMESPACES  optional, space-separated: further namespaces whose own egress default deny
-#                        must keep holding (check names them); render and check only
-#   KUBE_CONTEXT         the kubectl context (check, check-edge); required, no default
-# Needs python3, and kubectl for the checks.
+#   KUBE_CONTEXT       the kubectl context; required, no default (not for render)
+#   ORCE_NAMESPACE     the namespace of ORCE
+#   ORCE_LABEL         the label its pods carry, key=value
+#   RUNNER_CIDR        runner: the runner's public IPv4 address as a /32; never commit it
+#   RUNNER_NODE_CIDRS  runner, optional: the addresses of zone A's nodes, /32 each, space-separated, where
+#   RUNNER_NODE_PORT   the Service's NodePort answers as well, and that port
+#   HOST_ENDPOINTS     runner: yes also refuses the nodes and their host-network pods, through the
+#                      provider's host endpoints; no leaves them (the check names them). Required
+#   ZONE_B_EDGE_CIDR   edge: the address of zone B's public entry as a /32; never commit it
+#   CALICOCTL          runner, apply and withdraw: the calicoctl to use, at the cluster's Calico version
+#   REHEARSAL          1 accepts addresses that are not public (a test rig)
+# withdraw needs only KUBE_CONTEXT, and ORCE_NAMESPACE for edge.
+# Needs python3, and kubectl for everything but render.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 die() { echo "policy.sh: $*" >&2; exit 2; }
+usage="usage: policy.sh render|check|check-installed|apply|withdraw runner|edge"
 
-mode="${1:-}"
-case "$mode" in render|check|render-edge|check-edge) ;; *) die "usage: policy.sh render|check|render-edge|check-edge" ;; esac
-: "${ORCE_NAMESPACE:?the namespace of ORCE}"
-: "${ORCE_LABEL:?the label of its pods, key=value}"
-export ORCE_NAMESPACE ORCE_LABEL ISOLATED_NAMESPACES="${ISOLATED_NAMESPACES:-}"
+mode="${1:-}" part="${2:-}"
+case "$mode" in render|check|check-installed|apply|withdraw) ;; *) die "$usage" ;; esac
+case "$part" in runner|edge) ;; *) die "$usage" ;; esac
 
-if [ "$mode" = render ] || [ "$mode" = render-edge ]; then
-  if [ "$mode" = render ]; then
+if [ "$mode" != withdraw ] || [ "$part" = edge ]; then : "${ORCE_NAMESPACE:?the namespace of ORCE}"; fi
+if [ "$mode" != withdraw ]; then
+  : "${ORCE_LABEL:?the label of its pods, key=value}"
+  if [ "$part" = runner ]; then
     : "${RUNNER_CIDR:?the address of the runner as a /32}"
-    address=RUNNER_CIDR template=policy.yaml
+    case "${HOST_ENDPOINTS:-}" in yes|no) ;; *) die "HOST_ENDPOINTS must be yes or no: whether the nodes are refused too" ;; esac
   else
     : "${ZONE_B_EDGE_CIDR:?the address of the zone B entry as a /32}"
-    address=ZONE_B_EDGE_CIDR template=zone-b-edge.yaml
   fi
-  RUNNER_CIDR="${RUNNER_CIDR:-}" ZONE_B_EDGE_CIDR="${ZONE_B_EDGE_CIDR:-}"
-  # ORCE must reach the runner: the same address in both is a mix-up.
-  [ "${RUNNER_CIDR%%/*}" != "${ZONE_B_EDGE_CIDR%%/*}" ] || die "RUNNER_CIDR and ZONE_B_EDGE_CIDR are the same address"
-  export RUNNER_CIDR ZONE_B_EDGE_CIDR
-  exec python3 -I - "$root/deployment/orce-runner-egress/$template" "$address" <<'PY'
+fi
+export PART="$part" ORCE_NAMESPACE="${ORCE_NAMESPACE:-}" ORCE_LABEL="${ORCE_LABEL:-}" RUNNER_CIDR="${RUNNER_CIDR:-}" \
+  RUNNER_NODE_CIDRS="${RUNNER_NODE_CIDRS:-}" RUNNER_NODE_PORT="${RUNNER_NODE_PORT:-}" HOST_ENDPOINTS="${HOST_ENDPOINTS:-}" \
+  ZONE_B_EDGE_CIDR="${ZONE_B_EDGE_CIDR:-}" REHEARSAL="${REHEARSAL:-}"
+
+render() {
+  python3 -I - "$root/deployment/orce-runner-egress" <<'PY'
 import ipaddress, os, re, sys
 
+env = os.environ
 def stop(why):
     sys.exit("policy.sh: " + why)
 
-name = re.compile(r"[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?")
-key, sep, value = os.environ["ORCE_LABEL"].partition("=")
-part = r"[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?"
-if not sep or not re.fullmatch(rf"([a-z0-9]([-a-z0-9.]*[a-z0-9])?/)?{part}", key) or not re.fullmatch(part, value):
+def address(name, text):
+    try:
+        net = ipaddress.IPv4Network(text)
+    except ValueError:
+        stop(f"{name} is not an IPv4 network")
+    if net.prefixlen != 32 or str(net) != text:
+        stop(f"{name} must be one address, written as a /32")
+    if not net.network_address.is_global and env["REHEARSAL"] != "1":
+        stop(f"{name} is not a public address")
+    return text
+
+key, sep, value = env["ORCE_LABEL"].partition("=")
+word = r"[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?"
+if not sep or not re.fullmatch(rf"([a-z0-9]([-a-z0-9.]*[a-z0-9])?/)?{word}", key) or not re.fullmatch(word, value):
     stop("ORCE_LABEL is not key=value")
-namespaces = os.environ["ISOLATED_NAMESPACES"].split()
-for ns in [os.environ["ORCE_NAMESPACE"], *namespaces]:
-    if not name.fullmatch(ns):
-        stop(f"not a namespace name: {ns}")
-address = sys.argv[2]
-try:
-    net = ipaddress.IPv4Network(os.environ[address])
-except ValueError:
-    stop(f"{address} is not an IPv4 network")
-if net.prefixlen != 32 or os.environ[address] != str(net):
-    stop(f"{address} must be one address, written as a /32")
-text = open(sys.argv[1]).read()
-extra = ""
-if namespaces:
-    extra = " && kubernetes.io/metadata.name not in {" + ", ".join(f"'{n}'" for n in namespaces) + "}"
-for mark, filled in {f"@{address}@": str(net), "@ORCE_NAMESPACE@": os.environ["ORCE_NAMESPACE"],
-                     "@ORCE_LABEL_KEY@": key, "@ORCE_LABEL_VALUE@": value,
-                     "@ISOLATED_NAMESPACES@": extra}.items():
+if not re.fullmatch(r"[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?", env["ORCE_NAMESPACE"]):
+    stop("ORCE_NAMESPACE is not a namespace name")
+marks = {"@ORCE_NAMESPACE@": env["ORCE_NAMESPACE"], "@ORCE_LABEL_KEY@": key, "@ORCE_LABEL_VALUE@": value}
+# ORCE must reach the runner: where both addresses are given, the same one is a mix-up.
+runner, edge = env["RUNNER_CIDR"].strip(), env["ZONE_B_EDGE_CIDR"].strip()
+if runner and runner.split("/")[0] == edge.split("/")[0]:
+    stop("RUNNER_CIDR and ZONE_B_EDGE_CIDR are the same address")
+
+if env["PART"] == "edge":
+    marks["@ZONE_B_EDGE_CIDR@"] = address("ZONE_B_EDGE_CIDR", env["ZONE_B_EDGE_CIDR"])
+    text = open(f"{sys.argv[1]}/zone-b-edge.yaml").read()
+else:
+    marks["@RUNNER_CIDR@"] = address("RUNNER_CIDR", env["RUNNER_CIDR"])
+    nodes, port = [address("RUNNER_NODE_CIDRS", n) for n in env["RUNNER_NODE_CIDRS"].split()], env["RUNNER_NODE_PORT"]
+    if bool(nodes) != bool(port):
+        stop("RUNNER_NODE_CIDRS and RUNNER_NODE_PORT go together")
+    rule = ""
+    if nodes:
+        if not re.fullmatch(r"[1-9][0-9]{0,4}", port) or int(port) > 65535:
+            stop("RUNNER_NODE_PORT is not a port")
+        rule = ("    - action: Deny\n      protocol: TCP\n      destination:\n        nets: ["
+                + ", ".join(f'"{n}"' for n in nodes) + f"]\n        ports: [{port}]\n")
+    text = open(f"{sys.argv[1]}/policy.yaml").read().replace("    # @NODE_RULE@\n", rule)
+    if env["HOST_ENDPOINTS"] != "yes":
+        text = text[:text.rindex("\n---\n") + 1]
+for mark, filled in marks.items():
     text = text.replace(mark, filled)
 # The file's own comments describe the template, not the result.
 print("\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#")))
 PY
-fi
+}
 
-: "${KUBE_CONTEXT:?the kubectl context to read}"
+if [ "$mode" = render ]; then render; exit; fi
+
+: "${KUBE_CONTEXT:?the kubectl context}"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-k() { kubectl --context "$KUBE_CONTEXT" "$@"; }
-# What these values render; without the address, a documentation address stands in for it.
-if [ "$mode" = check ]; then
-  RUNNER_CIDR="${RUNNER_CIDR:-192.0.2.1/32}" "$root/scripts/orce-runner-egress/policy.sh" render >"$work/render.yaml"
-  export RUNNER_GIVEN="${RUNNER_CIDR:+yes}"
-else
-  ZONE_B_EDGE_CIDR="${ZONE_B_EDGE_CIDR:-192.0.2.1/32}" "$root/scripts/orce-runner-egress/policy.sh" render-edge >"$work/render.yaml"
-  k create --dry-run=client -o json -f "$work/render.yaml" >"$work/edge.json"
-  export EDGE_GIVEN="${ZONE_B_EDGE_CIDR:+yes}"
-fi
-k get namespaces -o json >"$work/namespaces.json"
-k get pods -A -o json >"$work/pods.json"
-k get networkpolicies.networking.k8s.io -A -o json >"$work/networkpolicies.json"
-# Calico's stored form, which kubectl reads without Calico's API server. Every kind must answer: a
-# policy that could not be read is not a policy that is absent.
-k get globalnetworkpolicies.crd.projectcalico.org -o json >"$work/global.json"
-k get networkpolicies.crd.projectcalico.org -A -o json >"$work/calico.json"
-# Calico enforces these two as well, in tiers of their own around the default one, where the cluster
-# has the kind.
-for kind in adminnetworkpolicies baselineadminnetworkpolicies; do
-  crd="$(k get crd "$kind.policy.networking.k8s.io" --ignore-not-found -o name)"
-  if [ -n "$crd" ]; then k get "$kind.policy.networking.k8s.io" -o json >"$work/$kind.json"
-  else echo '{"items": []}' >"$work/$kind.json"; fi
-done
+# One copy of the one context, for every read and write of this run: nothing that changes the caller's
+# kubeconfig meanwhile moves a write to another cluster than the one that was checked.
+(umask 077; kubectl config view --raw --flatten --minify --context "$KUBE_CONTEXT" >"$work/kubeconfig")
+k() { kubectl --kubeconfig "$work/kubeconfig" --context "$KUBE_CONTEXT" "$@"; }
+# calicoctl prefers /etc/calico/calicoctl.cfg and CALICO_* variables to a kubeconfig: it gets a
+# configuration of its own and no environment.
+printf 'apiVersion: projectcalico.org/v3\nkind: CalicoAPIConfig\nmetadata:\nspec: {datastoreType: kubernetes, kubeconfig: "%s"}\n' "$work/kubeconfig" >"$work/calicoctl.cfg"
+calico() { env -i PATH="$PATH" HOME="${HOME:-/}" "${CALICOCTL:-calicoctl}" "$@" --config="$work/calicoctl.cfg"; }
 
-if [ "$mode" = check-edge ]; then
-  python3 -I - "$work" <<'PY'
-import json, os, sys
+need_calicoctl() {
+  local cluster client
+  command -v "${CALICOCTL:-calicoctl}" >/dev/null || die "calicoctl not found (CALICOCTL)"
+  cluster="$(k get clusterinformations.crd.projectcalico.org default -o jsonpath='{.spec.calicoVersion}')"
+  client="$(env -i PATH="$PATH" "${CALICOCTL:-calicoctl}" version --client | sed -n 's/^Client Version: *//p')"
+  [ -n "$cluster" ] && [ "$client" = "$cluster" ] || die "calicoctl is ${client:-unknown} and the cluster's Calico ${cluster:-unknown}: they must be the same version"
+}
+# The objects of a part, in the order they are written in; removed in the reverse one.
+if [ "$part" = edge ]; then objects=(networkpolicy/xfsc-orce-no-zone-b-edge)
+else objects=(tier/ztd-egress globalnetworkpolicy/ztd-egress.runner globalnetworkpolicy/ztd-egress.runner-hosts); fi
+there() { # there <kind/name>: prints it when it is in the cluster; fails when that cannot be read
+  case "$1" in
+    tier/*) k get tiers.crd.projectcalico.org "${1#*/}" --ignore-not-found -o name ;;
+    globalnetworkpolicy/*) k get globalnetworkpolicies.crd.projectcalico.org "${1#*/}" --ignore-not-found -o name ;;
+    networkpolicy/*) k -n "$ORCE_NAMESPACE" get networkpolicies.networking.k8s.io "${1#*/}" --ignore-not-found -o name ;;
+  esac
+}
+remove() { # remove <kind/name>
+  if [ "$part" = edge ]; then k -n "$ORCE_NAMESPACE" delete networkpolicies.networking.k8s.io "${1#*/}" >/dev/null
+  else calico delete "${1%%/*}" "${1#*/}" >/dev/null; fi
+}
 
-def load(name):
-    return json.load(open(f"{sys.argv[1]}/{name}.json"))
+withdraw() {
+  local i object found others
+  for ((i = ${#objects[@]} - 1; i >= 0; i--)); do
+    object="${objects[$i]}"
+    found="$(there "$object")" || { echo "FAIL  $object could not be read: nothing more was removed; run withdraw again"; return 1; }
+    [ -n "$found" ] || { echo "note  $object is not there"; continue; }
+    if [ "$object" = tier/ztd-egress ]; then
+      others="$(k get globalnetworkpolicies.crd.projectcalico.org,networkpolicies.crd.projectcalico.org -A -o jsonpath='{range .items[?(@.spec.tier=="ztd-egress")]}{.metadata.name} {end}')" || return 1
+      [ -z "$others" ] || { echo "FAIL  the tier holds policies that are not of this part, and stays: $others"; return 1; }
+    fi
+    remove "$object" || { echo "FAIL  $object was not removed; what is left refuses the same or less. Run withdraw again"; return 1; }
+    echo "ok    $object removed"
+  done
+  for object in "${objects[@]}"; do
+    found="$(there "$object")" && [ -z "$found" ] || { echo "FAIL  $object is still there or could not be read"; return 1; }
+  done
+  echo "ok    nothing of this part is left"
+}
 
-orce_ns = os.environ["ORCE_NAMESPACE"]
-orce_key, _, orce_value = os.environ["ORCE_LABEL"].partition("=")
-wanted = load("edge")
-
-def selects(selector, labels):
-    if any(labels.get(k) != v for k, v in (selector.get("matchLabels") or {}).items()):
-        return False
-    for e in selector.get("matchExpressions") or []:
-        has, value, values = e["key"] in labels, labels.get(e["key"]), e.get("values") or []
-        if not {"In": has and value in values, "NotIn": value not in values,
-                "Exists": has, "DoesNotExist": not has}[e["operator"]]:
-            return False
-    return True
-
-# Whether a pod that carries ORCE's label, whatever others its next version brings, could be selected:
-# only what the selector asks of that label itself can rule it out.
-def could_select(selector):
-    of_orce = {orce_key: orce_value}
-    return selects({"matchLabels": {k: v for k, v in (selector.get("matchLabels") or {}).items() if k == orce_key},
-                    "matchExpressions": [e for e in selector.get("matchExpressions") or [] if e["key"] == orce_key]}, of_orce)
-
-orce, host, labels = [], [], []
-for pod in load("pods")["items"]:
-    meta = pod["metadata"]
-    if pod.get("status", {}).get("phase") in ("Succeeded", "Failed"):
-        continue
-    if meta["namespace"] == orce_ns and (meta.get("labels") or {}).get(orce_key) == orce_value:
-        (host if pod["spec"].get("hostNetwork") else orce).append(f"{orce_ns}/{meta['name']}")
-        labels.append(meta["labels"])
-
-adding, installed = [], None
-for p in load("networkpolicies")["items"]:
-    meta, spec = p["metadata"], p["spec"]
-    if meta["namespace"] != orce_ns:
-        continue
-    if meta["name"] == wanted["metadata"]["name"]:
-        installed = spec
-    elif "Egress" in (spec.get("policyTypes") or []):
-        selector = spec.get("podSelector") or {}
-        if any(selects(selector, l) for l in labels):
-            adding.append(f"{meta['name']}: selects them now")
-        elif could_select(selector):
-            adding.append(f"{meta['name']}: could select ORCE's later pods, by labels that are not ORCE_LABEL")
-
-# The runner's policies leave one ORCE out, by exactly this selector (policy.yaml).
-left_out = f"projectcalico.org/orchestrator == 'k8s' && !(projectcalico.org/namespace == '{orce_ns}' && {orce_key} == '{orce_value}')"
-others, reopening = [], []
-for p in load("global")["items"] + load("calico")["items"]:
-    meta, spec = p["metadata"], p["spec"]
-    name = meta["name"].removeprefix("default.")
-    if "namespace" not in meta and name in ("ztd-runner-egress-rest", "ztd-runner-egress-deny"):
-        if spec.get("selector") != left_out:
-            reopening.append(name)
-    elif "Egress" in (spec.get("types") or (["Egress"] if spec.get("egress") else [])):
-        others.append(f"{meta.get('namespace', '(global)')}/{name} order={spec.get('order')} tier={spec.get('tier', 'default')}")
-for kind in ("adminnetworkpolicies", "baselineadminnetworkpolicies"):
-    others += [f"{kind}/{p['metadata']['name']}" for p in load(kind)["items"] if p["spec"].get("egress")]
-
-failed = False
-def line(ok, text, found=()):
-    global failed
-    failed |= not ok
-    print(("ok    " if ok else "FAIL  ") + text + "".join(f"\n      {f}" for f in found))
-
-line(bool(orce), f"ORCE's pods, by namespace and label: {', '.join(orce) or 'none found'}")
-line(not host, "no pod of ORCE on the host network, where the policy would not hold", host)
-line(not adding, "no other egress policy for ORCE's pods: what it allows would add to this one, and this one would cancel what it denies", sorted(adding))
-line(not reopening, "the runner's policies, where installed, leave this ORCE out", sorted(reopening))
-line(not others, "no other policy that Calico enforces on egress", others)
-if installed is None and os.environ["EDGE_GIVEN"]:
-    line(False, "the policy is installed: its address was given, and it is not there")
-elif installed is None:
-    print("note  the policy is not installed")
-elif not os.environ["EDGE_GIVEN"]:
-    line(False, "the installed policy is the one these values render", ["ZONE_B_EDGE_CIDR is needed to compare it"])
-else:
-    line(installed == wanted["spec"], "the installed policy is the one these values render")
-sys.exit(1 if failed else 0)
-PY
+if [ "$mode" = withdraw ]; then
+  [ "$part" = edge ] || need_calicoctl
+  withdraw
   exit
 fi
 
-python3 -I - "$work" <<'PY'
+render >"$work/render.yaml"
+
+check() { # check <before|apply|installed>
+  k get namespaces -o json >"$work/namespaces.json"
+  k get nodes -o json >"$work/nodes.json"
+  k get pods -A -o json >"$work/pods.json"
+  k get deployments.apps,statefulsets.apps,daemonsets.apps,replicasets.apps,jobs.batch,cronjobs.batch -A -o json >"$work/workloads.json"
+  k get networkpolicies.networking.k8s.io -A -o json >"$work/networkpolicies.json"
+  k get roles.rbac.authorization.k8s.io,rolebindings.rbac.authorization.k8s.io -n "$ORCE_NAMESPACE" -o json >"$work/rbac.json"
+  k get clusterroles.rbac.authorization.k8s.io,clusterrolebindings.rbac.authorization.k8s.io -o json >"$work/clusterrbac.json"
+  # Calico's stored form, which kubectl reads without Calico's API server. Every kind must answer: a
+  # policy that could not be read is not a policy that is absent.
+  k get tiers.crd.projectcalico.org -o json >"$work/tiers.json"
+  k get globalnetworkpolicies.crd.projectcalico.org -o json >"$work/global.json"
+  k get networkpolicies.crd.projectcalico.org -A -o json >"$work/calico.json"
+  k get hostendpoints.crd.projectcalico.org -o json >"$work/hostendpoints.json"
+  k get clusterinformations.crd.projectcalico.org default -o json >"$work/calicoversion.json"
+  # Calico enforces these two as well, where the cluster has the kind.
+  local kind crd account
+  for kind in adminnetworkpolicies baselineadminnetworkpolicies; do
+    crd="$(k get crd "$kind.policy.networking.k8s.io" --ignore-not-found -o name)"
+    if [ -n "$crd" ]; then k get "$kind.policy.networking.k8s.io" -o json >"$work/$kind.json"
+    else echo '{"items": []}' >"$work/$kind.json"; fi
+  done
+  if [ "$part" = runner ]; then
+    # Calico's agent has to be allowed to read tiers, or it would never enforce this one.
+    account="$(k -n kube-system get daemonset calico-node -o jsonpath='{.spec.template.spec.serviceAccountName}')"
+    k auth can-i list tiers.crd.projectcalico.org --as="system:serviceaccount:kube-system:${account:-calico-node}" >"$work/cani.txt" 2>/dev/null || true
+  fi
+  PHASE="$1" python3 -I - "$work" <<'PY'
 import json, os, re, sys
 
+env = os.environ
+part, phase = env["PART"], env["PHASE"]
+def load(name):
+    return json.load(open(f"{sys.argv[1]}/{name}.json"))
 def items(name):
-    return json.load(open(f"{sys.argv[1]}/{name}.json"))["items"]
+    return load(name)["items"]
 
-orce_ns = os.environ["ORCE_NAMESPACE"]
-orce_key, _, orce_value = os.environ["ORCE_LABEL"].partition("=")
-
-# The two policies as rendered, by the fields that decide what they do.
-def field(text, pattern):
-    found = re.findall(pattern, text, re.M)
-    return found[0] if found else None
-
-wanted = {}
-for doc in open(f"{sys.argv[1]}/render.yaml").read().split("\n---\n"):
-    wanted[field(doc, r"^  name: (\S+)$")] = {
-        "order": float(field(doc, r"^  order: (\d+)$")),
-        "namespaceSelector": field(doc, r'^  namespaceSelector: "(.*)"$'),
-        "selector": field(doc, r'^  selector: "(.*)"$'),
-        "types": ["Egress"],
-        "egress": [(field(doc, r"^    - action: (\w+)$"), re.findall(r'nets: \["(.*)"\]', doc))],
-    }
-
-def installed(spec):
-    rules = []
-    for rule in spec.get("egress") or []:
-        rest = {k: v for k, v in rule.items() if k not in ("action", "destination", "source") and v}
-        rest |= {k: v for k, v in (rule.get("destination") or {}).items() if k != "nets" and v}
-        rest |= {k: v for k, v in (rule.get("source") or {}).items() if v}
-        rules.append((rule.get("action"), (rule.get("destination") or {}).get("nets") or [], *([rest] if rest else [])))
-    known = {"order": spec.get("order"), "namespaceSelector": spec.get("namespaceSelector"),
-             "selector": spec.get("selector"), "types": spec.get("types"), "egress": rules}
-    other = {k: v for k, v in spec.items() if k not in known and v and not (k == "tier" and v == "default")}
-    return known | other
-
-# The namespaces the allow selects, read from the rendered selector; a term this does not know stops it.
-def allowed(labels):
-    for term in wanted["ztd-runner-egress-rest"]["namespaceSelector"].split(" && "):
-        if m := re.fullmatch(r"!has\((\S+)\)", term):
-            ok = m[1] not in labels
-        elif m := re.fullmatch(r"(\S+) != '([^']*)'", term):
-            ok = labels.get(m[1]) != m[2]
-        elif m := re.fullmatch(r"(\S+) not in \{(.*)\}", term):
-            ok = labels.get(m[1]) not in re.findall(r"'([^']*)'", m[2])
-        else:
-            sys.exit(f"policy.sh: check cannot read the selector term: {term}")
-        if not ok:
-            return False
-    return True
-
-egress, whole = {}, set()
-for p in items("networkpolicies"):
-    if "Egress" not in (p["spec"].get("policyTypes") or []):
-        continue
-    ns, selector = p["metadata"]["namespace"], p["spec"].get("podSelector") or {}
-    if not selector.get("matchLabels") and not selector.get("matchExpressions"):
-        whole.add(ns)
-    # A policy that can select ORCE's pods only is untouched: neither of ours selects them.
-    if ns == orce_ns and (selector.get("matchLabels") or {}).get(orce_key) == orce_value:
-        continue
-    egress.setdefault(ns, []).append(p["metadata"]["name"])
-
-cancelled, cut, kept, restored = [], [], 0, 0
-for n in items("namespaces"):
-    ns = n["metadata"]["name"]
-    if allowed(n["metadata"].get("labels") or {}):
-        restored += 1
-        if ns in egress:
-            cancelled.append(f"{ns}: {', '.join(egress[ns])}")
-    elif ns not in whole:
-        cut.append(ns)
-    else:
-        kept += 1
-
-orce, host = [], []
-for pod in items("pods"):
-    if pod.get("status", {}).get("phase") in ("Succeeded", "Failed"):
-        continue
-    ns, name = pod["metadata"]["namespace"], pod["metadata"]["name"]
-    if pod["spec"].get("hostNetwork"):
-        host.append(f"{ns}/{name}")
-    elif ns == orce_ns and (pod["metadata"].get("labels") or {}).get(orce_key) == orce_value:
-        orce.append(f"{ns}/{name}")
-
-others, changed, present = [], [], set()
-for p in items("global") + items("calico"):
-    meta, spec = p["metadata"], p["spec"]
-    name = meta["name"].removeprefix("default.")
-    if "namespace" not in meta and name in wanted:
-        present.add(name)
-        if not os.environ["RUNNER_GIVEN"]:
-            changed.append("RUNNER_CIDR is needed to compare them" if not changed else "")
-        elif installed(spec) != wanted[name]:
-            changed.append(name)
-    elif "Egress" in (spec.get("types") or (["Egress"] if spec.get("egress") else [])):
-        others.append(f"{meta.get('namespace', '(global)')}/{name} order={spec.get('order')} tier={spec.get('tier', 'default')}")
-for kind in ("adminnetworkpolicies", "baselineadminnetworkpolicies"):
-    others += [f"{kind}/{p['metadata']['name']}" for p in items(kind) if p["spec"].get("egress")]
+orce_ns = env["ORCE_NAMESPACE"]
+orce_key, _, orce_value = env["ORCE_LABEL"].partition("=")
 
 failed = False
 def line(ok, text, found=()):
     global failed
     failed |= not ok
     print(("ok    " if ok else "FAIL  ") + text + "".join(f"\n      {f}" for f in found if f))
+def note(text, found=()):
+    print("note  " + text + "".join(f"\n      {f}" for f in found if f))
 
+def bare(value):
+    """Without the empty fields, which Calico stores and the rendering does not name."""
+    if isinstance(value, dict):
+        return {k: b for k, v in value.items() if (b := bare(v)) not in (None, {}, [], "", False)}
+    if isinstance(value, list):
+        return [bare(v) for v in value]
+    return value
+
+# --- ORCE's pods -------------------------------------------------------------------------------------
+orce, orce_host, host, labels = [], [], [], []
+for pod in items("pods"):
+    meta, name = pod["metadata"], f"{pod['metadata']['namespace']}/{pod['metadata']['name']}"
+    if pod.get("status", {}).get("phase") in ("Succeeded", "Failed"):
+        continue
+    is_orce = meta["namespace"] == orce_ns and (meta.get("labels") or {}).get(orce_key) == orce_value
+    on_host = bool(pod["spec"].get("hostNetwork"))
+    if on_host:
+        host.append(name)
+    if is_orce:
+        (orce_host if on_host else orce).append(name)
+        labels.append(meta["labels"])
 line(bool(orce), f"ORCE's pods, by namespace and label: {', '.join(orce) or 'none found'}")
-line(not cancelled, "no egress policy the allow would cancel", sorted(cancelled))
-line(not cut, "no namespace left out of the allow without a policy of its own for all its pods", sorted(cut))
-line(not others, "no other policy that Calico enforces on egress", others)
-if present:
-    line(not changed and len(present) == len(wanted), "the installed policies are the ones these values render",
-         changed or ([] if len(present) == len(wanted) else ["only one of the two is installed"]))
+line(not orce_host, "no pod of ORCE on the host network, where it is not told from the node", orce_host)
+
+# --- What else Calico enforces ------------------------------------------------------------------------
+TIER = "ztd-egress"
+known_tiers = {"default": 1000000, "adminnetworkpolicy": 1000, "baselineadminnetworkpolicy": 10000000}
+tiers = {t["metadata"]["name"]: t["spec"] for t in items("tiers")}
+odd = [f"{n} order={s.get('order')}" for n, s in tiers.items()
+       if n != TIER and (n not in known_tiers or s.get("order") not in (None, known_tiers[n]))]
+line(not odd and "default" in tiers, "no tier but Calico's own" + (f" and {TIER}" if TIER in tiers else ""), sorted(odd))
+
+ROLE = ("role", "hostendpoint")
+carriers = [f"pod {p['metadata']['namespace']}/{p['metadata']['name']}" for p in items("pods")
+            if (p["metadata"].get("labels") or {}).get(ROLE[0]) == ROLE[1]]
+for w in items("workloads"):
+    template = w["spec"].get("template") or ((w["spec"].get("jobTemplate") or {}).get("spec") or {}).get("template") or {}
+    if ((template.get("metadata") or {}).get("labels") or {}).get(ROLE[0]) == ROLE[1]:
+        carriers.append(f"{w['kind']} {w['metadata']['namespace']}/{w['metadata']['name']}")
+
+def why_not_the_firewall(spec):
+    """Why a policy named cluster-node-firewall is not the provider's one for the nodes alone; None when it is."""
+    spec = bare(spec)
+    extra = set(spec) - {"order", "tier", "selector", "types", "ingress", "egress", "applyOnForward"}
+    if extra:
+        return f"it has fields this check does not judge: {', '.join(sorted(extra))}"
+    if spec.get("tier", "default") != "default":
+        return f"it is in tier {spec['tier']}"
+    if not re.fullmatch(r"""\s*role\s*==\s*(['"])hostendpoint\1\s*""", spec.get("selector", "")):
+        return f"its selector is {spec.get('selector', 'every endpoint')}"
+    if not spec.get("egress") or any(rule.get("action") != "Allow" for rule in spec["egress"]):
+        return "its egress rules are not all Allow"
+    if carriers:
+        return "workloads carry the label it selects: " + ", ".join(sorted(carriers))
+    return None
+
+PARTS = {"ztd-egress.runner", "ztd-egress.runner-hosts"}
+ours, others, firewall = {}, [], None
+for p in items("global") + items("calico"):
+    meta, spec = p["metadata"], p["spec"]
+    name, is_global = meta["name"], "namespace" not in meta
+    if is_global and name in PARTS and spec.get("tier") == TIER:
+        ours[name] = spec
+        continue
+    if "Egress" not in (spec.get("types") or (["Egress"] if spec.get("egress") else [])) and spec.get("tier") != TIER:
+        continue
+    reason = None
+    if is_global and name.removeprefix("default.") == "cluster-node-firewall":
+        reason = why_not_the_firewall(spec)
+        if reason is None:
+            firewall = bare(spec)
+            continue
+    others.append(f"{meta.get('namespace', '(global)')}/{name.removeprefix('default.')} order={spec.get('order')} tier={spec.get('tier', 'default')}"
+                  + (f": {reason}" if reason else ""))
+for kind in ("adminnetworkpolicies", "baselineadminnetworkpolicies"):
+    others += [f"{kind}/{p['metadata']['name']}" for p in items(kind) if p["spec"].get("egress")]
+line(not others, "no other policy that Calico enforces on egress", sorted(others))
+if firewall is not None:
+    rules = "; ".join(json.dumps(r, sort_keys=True) for r in firewall["egress"])
+    note(f"cluster-node-firewall accepted: it selects host endpoints only, no pod or pod template carries {'='.join(ROLE)}; "
+         f"order={firewall.get('order')}, egress: {rules}")
+
+# --- The part itself ------------------------------------------------------------------------------------
+wanted, found = {}, {}
+if part == "runner":
+    deny = [{"action": "Deny", "destination": {"nets": [env["RUNNER_CIDR"]]}}]
+    if env["RUNNER_NODE_CIDRS"].split():
+        deny.append({"action": "Deny", "protocol": "TCP",
+                     "destination": {"nets": env["RUNNER_NODE_CIDRS"].split(), "ports": [int(env["RUNNER_NODE_PORT"])]}})
+    def policy(selector):
+        return {"tier": TIER, "order": 100, "selector": selector, "types": ["Egress"], "egress": deny + [{"action": "Pass"}]}
+    wanted = {TIER: {"order": 100, "defaultAction": "Pass"},
+              "ztd-egress.runner": policy(f"projectcalico.org/orchestrator == 'k8s' && !(projectcalico.org/namespace == '{orce_ns}' && {orce_key} == '{orce_value}')")}
+    if env["HOST_ENDPOINTS"] == "yes":
+        wanted["ztd-egress.runner-hosts"] = policy("role == 'hostendpoint'")
+    found = dict(ours)
+    if TIER in tiers:
+        found[TIER] = tiers[TIER]
+
+    version = load("calicoversion")["spec"].get("calicoVersion")
+    cani = open(f"{sys.argv[1]}/cani.txt").read().split()
+    line(cani[-1:] == ["yes"], f"Calico {version}: its agent may read tiers")
+
+    endpoints = items("hostendpoints")
+    def labels_of(e):   # calicoctl keeps an object's labels in this annotation, kubectl in its own place
+        kept = json.loads((e["metadata"].get("annotations") or {}).get("projectcalico.org/metadata") or "{}")
+        return (kept.get("labels") or {}) | (e["metadata"].get("labels") or {})
+    covered = {e["spec"].get("node") for e in endpoints if labels_of(e).get(ROLE[0]) == ROLE[1]}
+    nodes = {n["metadata"]["name"] for n in items("nodes")}
+    if env["HOST_ENDPOINTS"] == "yes":
+        line(firewall is not None and nodes <= covered, "every node is a host endpoint that cluster-node-firewall governs",
+             sorted(nodes - covered) + (["cluster-node-firewall is not there, or not accepted"] if firewall is None else []))
+    else:
+        note(f"HOST_ENDPOINTS=no: the nodes and their {len(host)} host-network pods still reach the runner: {', '.join(sorted(host)) or 'none'}")
+    if not env["RUNNER_NODE_CIDRS"].split():
+        note("no node of zone A given: the runner's NodePort there is not refused")
+    closed = {}
+    for p in items("networkpolicies"):
+        if "Egress" in (p["spec"].get("policyTypes") or []):
+            closed.setdefault(p["metadata"]["namespace"], []).append(p["metadata"]["name"])
+    note(f"{len(closed)} of {len(items('namespaces'))} namespaces hold egress NetworkPolicies, which keep deciding there: "
+         + (", ".join(sorted(closed)) or "none"))
+
+    # Whoever can create a pod there, or a workload that does, or change a pod's labels, can pass for ORCE.
+    makes = {"pods", "deployments", "statefulsets", "daemonsets", "replicasets", "replicationcontrollers", "jobs", "cronjobs", "*"}
+    def grants(rules):
+        return any(set(r.get("resources") or []) & makes and set(r.get("verbs") or []) & {"create", "update", "patch", "*"} for r in rules or [])
+    roles = {(r["kind"], r["metadata"]["name"]) for r in items("rbac") + items("clusterrbac")
+             if r["kind"] in ("Role", "ClusterRole") and grants(r.get("rules"))}
+    who = set()
+    for b in items("rbac") + items("clusterrbac"):
+        if b["kind"].endswith("Binding") and (b["roleRef"]["kind"], b["roleRef"]["name"]) in roles:
+            who |= {f"{s['kind']} {s.get('namespace', '') + '/' if s.get('namespace') else ''}{s['name']}" for s in b.get("subjects") or []}
+    own = {w for w in who if w.startswith("ServiceAccount kube-system/") or " system:" in w}
+    note(f"can create or relabel pods in {orce_ns}, and so pass for ORCE: {', '.join(sorted(who - own)) or 'nobody else'} (and {len(own)} of the cluster's own)")
 else:
-    print("note  the two policies are not installed")
-print(f"note  {restored} namespaces get the allow, {kept} keep their own default deny")
-print(f"note  {len(host)} host-network pods, which no workload policy selects: {', '.join(host) or 'none'}")
+    wanted = {"xfsc-orce-no-zone-b-edge": {
+        "podSelector": {"matchLabels": {orce_key: orce_value}}, "policyTypes": ["Egress"],
+        "egress": [{"to": [{"ipBlock": {"cidr": "0.0.0.0/0", "except": [env["ZONE_B_EDGE_CIDR"]]}}]}]}}
+
+    def selects(selector, labels):
+        if any(labels.get(k) != v for k, v in (selector.get("matchLabels") or {}).items()):
+            return False
+        for e in selector.get("matchExpressions") or []:
+            has, value, values = e["key"] in labels, labels.get(e["key"]), e.get("values") or []
+            if not {"In": has and value in values, "NotIn": value not in values,
+                    "Exists": has, "DoesNotExist": not has}[e["operator"]]:
+                return False
+        return True
+
+    # Whether a pod that carries ORCE's label, whatever others its next version brings, could be selected:
+    # only what the selector asks of that label itself can rule it out.
+    def could_select(selector):
+        return selects({"matchLabels": {k: v for k, v in (selector.get("matchLabels") or {}).items() if k == orce_key},
+                        "matchExpressions": [e for e in selector.get("matchExpressions") or [] if e["key"] == orce_key]},
+                       {orce_key: orce_value})
+
+    adding = []
+    for p in items("networkpolicies"):
+        meta, spec = p["metadata"], p["spec"]
+        if meta["namespace"] != orce_ns:
+            continue
+        if meta["name"] in wanted:
+            found[meta["name"]] = spec
+        elif "Egress" in (spec.get("policyTypes") or []):
+            selector = spec.get("podSelector") or {}
+            if any(selects(selector, l) for l in labels):
+                adding.append(f"{meta['name']}: selects them now")
+            elif could_select(selector):
+                adding.append(f"{meta['name']}: could select ORCE's later pods, by labels that are not ORCE_LABEL")
+    line(not adding, "no other egress policy for ORCE's pods: what it allows would add to this one, and this one would cancel what it denies", sorted(adding))
+
+# --- Its state -------------------------------------------------------------------------------------------
+missing = sorted(set(wanted) - set(found))
+different = sorted(n for n in found if n not in wanted or bare(found[n]) != bare(wanted[n]))
+if phase == "installed":
+    line(not missing and not different, "the whole part is installed, as these values render it",
+         [f"{n}: not there" for n in missing] + [f"{n}: not as rendered" for n in different])
+elif different:
+    line(False, "what is installed of this part is what these values render: withdraw it first", [f"{n}: not as rendered" for n in different])
+elif not found:
+    note("nothing of this part is installed")
+elif missing and phase == "before":
+    line(False, "the part is installed whole or not at all: apply completes it, withdraw removes it", [f"{n}: not there" for n in missing])
+elif missing:
+    note("partly installed, to be completed: " + ", ".join(f"{n} is not there" for n in missing))
+else:
+    note("the whole part is installed already, as these values render it")
 sys.exit(1 if failed else 0)
 PY
+}
+
+case "$mode" in
+  check) check before; exit ;;
+  check-installed) check installed; exit ;;
+esac
+
+# apply
+[ "$part" = edge ] || need_calicoctl
+echo "== check"
+check apply || { echo "FAIL  nothing was written"; exit 1; }
+echo "== apply"
+python3 -I - "$work" <<'PY'
+import re, sys
+for doc in open(f"{sys.argv[1]}/render.yaml").read().split("\n---\n"):
+    kind, name = re.search(r"^kind: (\S+)$", doc, re.M)[1].lower(), re.search(r"^  name: (\S+)$", doc, re.M)[1]
+    open(f"{sys.argv[1]}/{kind}_{name}.yaml", "w").write(doc + "\n")
+PY
+written=()
+undo() {
+  local i
+  for ((i = ${#written[@]} - 1; i >= 0; i--)); do
+    [ -n "$(there "${written[$i]}" || echo unread)" ] || continue
+    if remove "${written[$i]}"; then echo "note  ${written[$i]} removed again"
+    else echo "FAIL  ${written[$i]} could not be removed again: run withdraw"; fi
+  done
+}
+# A run cut short by a signal undoes its writes as well.
+trap 'trap - INT TERM; echo "FAIL  interrupted"; undo; exit 1' INT TERM
+for object in "${objects[@]}"; do
+  file="$work/${object%%/*}_${object#*/}.yaml"
+  [ -f "$file" ] || continue
+  found="$(there "$object")" || { echo "FAIL  $object could not be read"; undo; exit 1; }
+  if [ -n "$found" ]; then echo "note  $object is there already, as rendered"; continue; fi
+  written+=("$object")   # before the write: one that fails may still have arrived
+  if [ "$part" = edge ]; then k create -f "$file" >/dev/null; else calico create -f "$file" >/dev/null; fi || {
+    echo "FAIL  $object was not written: undoing what this run wrote"; undo; exit 1; }
+  echo "ok    $object written"
+done
+trap - INT TERM
+echo "== check-installed"
+check installed || { echo "FAIL  written, but the check after it does not hold: look at the line above, or withdraw"; exit 1; }
