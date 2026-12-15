@@ -1,0 +1,40 @@
+{
+  "items": [
+    {
+      "kind": "Deployment",
+      "metadata": {
+        "namespace": "xfsc-orce-dev",
+        "name": "xfsc-orce"
+      },
+      "spec": {
+        "template": {
+          "metadata": {
+            "labels": {
+              "app": "xfsc-orce"
+            }
+          }
+        }
+      }
+    },
+    {
+      "kind": "CronJob",
+      "metadata": {
+        "namespace": "apps",
+        "name": "cj"
+      },
+      "spec": {
+        "jobTemplate": {
+          "spec": {
+            "template": {
+              "metadata": {
+                "labels": {
+                  "x": "y"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

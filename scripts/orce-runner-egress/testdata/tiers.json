@@ -1,0 +1,31 @@
+{
+  "items": [
+    {
+      "metadata": {
+        "name": "default"
+      },
+      "spec": {
+        "order": 1000000,
+        "defaultAction": "Deny"
+      }
+    },
+    {
+      "metadata": {
+        "name": "adminnetworkpolicy"
+      },
+      "spec": {
+        "order": 1000,
+        "defaultAction": "Pass"
+      }
+    },
+    {
+      "metadata": {
+        "name": "baselineadminnetworkpolicy"
+      },
+      "spec": {
+        "order": 10000000,
+        "defaultAction": "Pass"
+      }
+    }
+  ]
+}

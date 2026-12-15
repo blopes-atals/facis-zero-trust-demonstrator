@@ -1,0 +1,24 @@
+{
+  "spec": {
+    "template": {
+      "spec": {
+        "serviceAccountName": "calico-node",
+        "containers": [
+          {
+            "name": "calico-node",
+            "env": [
+              {
+                "name": "DATASTORE_TYPE",
+                "value": "kubernetes"
+              },
+              {
+                "name": "FELIX_LOGSEVERITYSCREEN",
+                "value": "info"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "items": [
+    {
+      "metadata": {
+        "name": "default"
+      },
+      "spec": {
+        "failsafeOutboundHostPorts": [
+          {
+            "protocol": "tcp",
+            "port": 53
+          },
+          {
+            "protocol": "tcp",
+            "port": 6443
+          }
+        ]
+      }
+    }
+  ]
+}

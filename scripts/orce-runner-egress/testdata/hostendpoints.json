@@ -1,0 +1,16 @@
+{
+  "items": [
+    {
+      "metadata": {
+        "name": "node-1-eth0",
+        "labels": {
+          "role": "hostendpoint"
+        }
+      },
+      "spec": {
+        "node": "node-1",
+        "interfaceName": "eth0"
+      }
+    }
+  ]
+}

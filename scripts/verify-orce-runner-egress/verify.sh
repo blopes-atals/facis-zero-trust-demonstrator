@@ -22,7 +22,7 @@
 # node and the other destination are stand-ins. Addresses are read at run time and redacted in the records.
 #
 #   verify.sh [--out DIR]   records in DIR (default .dev/orce-runner-egress)
-# Needs linux/amd64 with the wireguard module, docker, kind, kubectl, helm, curl, openssl and python3.
+# Needs linux/amd64 with the wireguard module, docker, kind, kubectl, helm, curl, openssl and jq.
 # KEEP=1 leaves the cluster for inspection.
 set -euo pipefail
 
@@ -646,7 +646,7 @@ held_connections() {
   docker restart -t 1 ztd-re-runner ztd-re-znode >/dev/null
   docker restart -t 1 ztd-re-znode-other >/dev/null   # it lives in the other's network
   if used 2; then good "every connection was used once after the policies, and not again until the restart was over"; else bad "a connection was not used between the policies and the restart, or was used during it"; fi
-  [ "$(address ztd-re-runner) $(address ztd-re-znode)" = "$runner $znode" ] || die "a destination came back at another address"
+  [ "$(address ztd-re-runner) $(address ztd-re-znode)" = "$runner $znode" ] || die "a destination came back at another address: another container on the shared kind network took the one it had; run the rehearsal again"
   for i in "${pids[@]}"; do wait "$i" || true; done
   snapshot after
   for i in "${!rows[@]}"; do
@@ -807,6 +807,19 @@ spec: {node: $worker, interfaceName: none0}
 POLICY
   HOSTS=yes refuses "a host endpoint that the provider's policy does not select" "no host endpoint outside that policy" "second is without the label" check runner
   calicoctl delete hostendpoint second >/dev/null
+  # Labelled through Calico's API, as calicoctl writes it: Calico v3.30 keeps the label in its annotation only.
+  calicoctl apply -f - >/dev/null <<POLICY
+apiVersion: projectcalico.org/v3
+kind: HostEndpoint
+metadata: {name: third, labels: {role: hostendpoint}}
+spec: {node: $worker, interfaceName: none1}
+POLICY
+  stored="$(k get hostendpoints.crd.projectcalico.org third -o json)"
+  if jq -e '(.metadata.labels.role // "") != "hostendpoint" and (.metadata.annotations["projectcalico.org/metadata"] | fromjson | .labels.role) == "hostendpoint"' <<<"$stored" >/dev/null
+  then good "a host endpoint labelled through Calico's API keeps its label in the annotation only"
+  else bad "a host endpoint labelled through Calico's API: its label is not where Calico v3.30 is known to keep it"; fi
+  HOSTS=yes passes "a host endpoint labelled through Calico's API counts as labelled" check runner
+  calicoctl delete hostendpoint third >/dev/null
   k patch felixconfigurations.crd.projectcalico.org default --type merge -p '{"spec":{"failsafeOutboundHostPorts":[{"protocol":"tcp","port":443}]}}' >/dev/null
   HOSTS=yes refuses "a failsafe port that lets the nodes past any policy" "no failsafe port" "443" check runner
   k patch felixconfigurations.crd.projectcalico.org default --type merge -p '{"spec":{"failsafeOutboundHostPorts":null}}' >/dev/null
@@ -879,7 +892,7 @@ POLICY
   while [ $((SECONDS - since)) -lt 40 ]; do sleep 1; done
   packets="$(denied ztd-egress.runner "$worker" "$runner")"
   docker restart ztd-re-runner >/dev/null
-  [ "$(address ztd-re-runner)" = "$runner" ] || die "the runner came back at another address"
+  [ "$(address ztd-re-runner)" = "$runner" ] || die "the runner came back at another address: another container on the shared kind network took the one it had; run the rehearsal again"
   wait "$held" || true
   expect "a connection of another workload opened before the policy: still answered after it, AN ISOLATION FAILURE UNTIL THE RUNNER RESTARTS; after that, a connect timeout" \
     "404 exit=0 new=1,404 exit=0 new=0,000 exit=28" "$(used_as "$work/held.txt")"
@@ -947,11 +960,9 @@ POLICY
   done
   rm "$work/fail"
   HOSTS=yes policy render runner >"$work/runner.yaml"
-  python3 -I - "$work" <<'PY'
-import sys
-for name, doc in zip(("tier", "runner", "hosts"), open(f"{sys.argv[1]}/runner.yaml").read().split("\n---\n")):
-    open(f"{sys.argv[1]}/{name}.yaml", "w").write(doc + "\n")
-PY
+  # Its three objects, one file each: tier.yaml, runner.yaml and hosts.yaml.
+  awk -v dir="$work" 'BEGIN { split("tier runner hosts", names, " ") } $0 == "---" { n++; next } n < 3 { print > (dir "/" names[n + 1] ".part") }' "$work/runner.yaml"
+  for name in tier runner hosts; do mv "$work/$name.part" "$work/$name.yaml"; done
   for left in "tier" "tier runner" "tier hosts"; do
     for then in apply withdraw; do
       for f in $left; do calicoctl apply -f "$work/$f.yaml" >/dev/null; done
@@ -1041,7 +1052,7 @@ wait "$logger"
 {
   echo "date: $(date -u +%FT%TZ)"
   echo "commit: $(git rev-parse HEAD)$([ -z "$(git status --porcelain)" ] || echo ' with uncommitted changes')"
-  echo "kubernetes: $(k version -o json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["serverVersion"]["gitVersion"])'), 2 nodes"
+  echo "kubernetes: $(k version -o json 2>/dev/null | jq -r .serverVersion.gitVersion), 2 nodes"
   echo "calico: $(k -n kube-system get daemonset calico-node -o jsonpath='{.spec.template.spec.containers[0].image}')"
   echo "ip pool: $(k get ippools.crd.projectcalico.org -o jsonpath='{.items[0].spec.ipipMode} ipip, natOutgoing {.items[0].spec.natOutgoing}'), WireGuard on $wireguard nodes"
   echo "tiers: $(k get tiers.crd.projectcalico.org -o jsonpath='{range .items[*]}{.metadata.name}={.spec.order} {end}')"

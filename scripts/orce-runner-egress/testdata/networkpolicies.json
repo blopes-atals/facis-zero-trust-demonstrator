@@ -1,0 +1,29 @@
+{
+  "items": [
+    {
+      "metadata": {
+        "namespace": "ztd-data",
+        "name": "default-deny"
+      },
+      "spec": {
+        "podSelector": {},
+        "policyTypes": [
+          "Ingress",
+          "Egress"
+        ]
+      }
+    },
+    {
+      "metadata": {
+        "namespace": "apps",
+        "name": "ing"
+      },
+      "spec": {
+        "podSelector": {},
+        "policyTypes": [
+          "Ingress"
+        ]
+      }
+    }
+  ]
+}

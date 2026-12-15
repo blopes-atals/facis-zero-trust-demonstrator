@@ -1,0 +1,96 @@
+{
+  "items": [
+    {
+      "metadata": {
+        "namespace": "xfsc-orce-dev",
+        "name": "xfsc-orce-1",
+        "labels": {
+          "app": "xfsc-orce",
+          "pod-template-hash": "1"
+        }
+      },
+      "spec": {
+        "serviceAccountName": "xfsc-orce-sa"
+      },
+      "status": {
+        "phase": "Running"
+      }
+    },
+    {
+      "metadata": {
+        "namespace": "ztd-orce",
+        "name": "orce-0",
+        "labels": {
+          "app": "orce"
+        }
+      },
+      "spec": {},
+      "status": {
+        "phase": "Running"
+      }
+    },
+    {
+      "metadata": {
+        "namespace": "kube-system",
+        "name": "calico-node-a",
+        "labels": {
+          "k8s-app": "calico-node"
+        },
+        "ownerReferences": [
+          {
+            "apiVersion": "apps/v1",
+            "kind": "DaemonSet",
+            "name": "calico-node"
+          }
+        ]
+      },
+      "spec": {
+        "hostNetwork": true,
+        "serviceAccountName": "calico-node",
+        "containers": [
+          {
+            "name": "calico-node",
+            "env": [
+              {
+                "name": "DATASTORE_TYPE",
+                "value": "kubernetes"
+              },
+              {
+                "name": "FELIX_LOGSEVERITYSCREEN",
+                "value": "info"
+              }
+            ]
+          }
+        ]
+      },
+      "status": {
+        "phase": "Running"
+      }
+    },
+    {
+      "metadata": {
+        "namespace": "kube-system",
+        "name": "kube-proxy-a"
+      },
+      "spec": {
+        "hostNetwork": true
+      },
+      "status": {
+        "phase": "Running"
+      }
+    },
+    {
+      "metadata": {
+        "namespace": "apps",
+        "name": "done-1",
+        "labels": {
+          "app": "xfsc-orce"
+        }
+      },
+      "spec": {},
+      "status": {
+        "phase": "Succeeded"
+      }
+    }
+  ]
+}

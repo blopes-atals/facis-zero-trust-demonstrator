@@ -1,0 +1,34 @@
+{
+  "items": [
+    {
+      "metadata": {
+        "name": "default.cluster-node-firewall"
+      },
+      "spec": {
+        "selector": "role == 'hostendpoint'",
+        "ingress": [
+          {
+            "action": "Allow"
+          }
+        ],
+        "egress": [
+          {
+            "action": "Allow",
+            "destination": {
+              "nets": [
+                "192.0.2.0/24",
+                "198.51.100.0/24"
+              ],
+              "ports": [
+                443
+              ]
+            }
+          },
+          {
+            "action": "Allow"
+          }
+        ]
+      }
+    }
+  ]
+}

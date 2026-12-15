@@ -335,6 +335,19 @@ jobs:
       - name: Run the cases of the reset callers check
         run: scripts/verify-zone-b-reset/reset_callers_test.sh
 
+  # The judgement of the ORCE egress policies (scripts/orce-runner-egress/policy.sh check and check-installed):
+  # what it must refuse, from reads given by a stand-in kubectl. Seconds, bash and jq only; the rehearsal on kind
+  # is scripts/verify-orce-runner-egress/verify.sh, run by hand.
+  orce-egress-check:
+    name: ORCE egress policies check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Run the cases of the egress policies check
+        run: scripts/orce-runner-egress/policy_test.sh
+
   # The TRAIN publication step: publish.sh against a stand-in that copies the trust-list API's write
   # semantics (create-only PUT, PATCH, the 200-with-empty-body quirk, 401, 403), one case per outcome
   # a rollout may be gated on. Seconds; the proof against the real TSPA on kind, and the lifecycle

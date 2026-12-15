@@ -1,0 +1,12 @@
+{
+  "items": [
+    {
+      "metadata": {
+        "name": "node-1"
+      },
+      "spec": {
+        "providerID": "kind://docker/ztd-runner-egress/node-1"
+      }
+    }
+  ]
+}
