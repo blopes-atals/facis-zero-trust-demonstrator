@@ -18,8 +18,12 @@ answer `503 HOOK-STEP-UNAVAILABLE`. Not installed on any zone yet.
 - That range is an address every pod of ORCE's cluster leaves through, so on its own it does not tell
   ORCE from another pod there. A Calico tier for that cluster, which refuses the runner to everything but
   ORCE's pods, is proposed and rehearsed on kind, and not applied
-  (`deployment/orce-runner-egress/README.md`). A NetworkPolicy there closes zone B's public entry to ORCE's pods, so
-  that ORCE reaches zone B through the runner's steps only; it is proposed and rehearsed in the same way.
+  (`deployment/orce-runner-egress/README.md`). A NetworkPolicy there closes zone B's public entry to ORCE's pods,
+  and with it the Participant panel of the Journey flow, which calls that entry; it is proposed and
+  rehearsed in the same way.
+- Both service resets act on the runner's own zone: the runner resets nothing in zone B. The Participant panel
+  does, with a `POST /reset` of its own to zone B's entry, outside the runner. Who can call `POST /reset` there is
+  read with `scripts/verify-zone-b-reset/reset_callers.sh`, which sends no request.
 - `Authorization: Bearer <token>`, compared in constant time; the token is a Secret mounted as a file and
   read on every call, so a rotation needs no restart. Missing or wrong: `401 HOOK-UNAUTHENTICATED`.
 - The port is outside mesh mutual TLS (port-level `DISABLE`, as for the zone entry); the pod's own calls

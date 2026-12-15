@@ -322,6 +322,19 @@ jobs:
       - name: Run the wallet publisher's cases (what it checks before it writes)
         run: python3 scripts/verify-ocm-wallet/publish_test.py
 
+  # Who may call POST /reset on a workload (scripts/verify-zone-b-reset/reset_callers.sh), whose --closed answer
+  # is used as evidence: what it must not call closed. About a minute, bash and jq only, kubectl's answers are
+  # given by a stand-in on PATH; the rehearsal on kind is scripts/verify-zone-b-reset/verify.sh, run by hand.
+  reset-callers:
+    name: Reset callers check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Run the cases of the reset callers check
+        run: scripts/verify-zone-b-reset/reset_callers_test.sh
+
   # The TRAIN publication step: publish.sh against a stand-in that copies the trust-list API's write
   # semantics (create-only PUT, PATCH, the 200-with-empty-body quirk, 401, 403), one case per outcome
   # a rollout may be gated on. Seconds; the proof against the real TSPA on kind, and the lifecycle
