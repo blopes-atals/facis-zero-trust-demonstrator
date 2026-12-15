@@ -9,7 +9,7 @@
 #
 #   scripts/verify-zone-b-reset/reset_callers_test.sh
 #
-# Needs bash and jq. Exit status: 0 when every check passes, else 1.
+# Needs bash (the 3.2 of macOS is enough) and jq. Exit status: 0 when every check passes, else 1.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 work="$(mktemp -d)"

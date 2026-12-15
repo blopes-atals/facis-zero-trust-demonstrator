@@ -23,7 +23,7 @@
 # Exit 0 when done or already done, 1 when a line says FAIL, 2 on a refusal before any write.
 #
 # KUBE_CONTEXT is required: the kubectl context of the caller's kubeconfig, copied once for the run so that
-# every read and write goes to the cluster that was checked. Needs kubectl and jq.
+# every read and write goes to the cluster that was checked. Needs kubectl and jq; the Bash 3.2 of macOS is enough.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -53,10 +53,18 @@ k_role=roles.rbac.authorization.k8s.io k_rb=rolebindings.rbac.authorization.k8s.
 who="system:serviceaccount:$ns:$sa"
 
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+# The copy of the kubeconfig goes however often a signal comes, but for SIGKILL: a Bash without these traps can end at the
+# second one before its EXIT trap has run. No test covers the one for INT: the EXIT trap does for a single INT, and a
+# flood can hang Bash itself.
+# shellcheck disable=SC2317,SC2329  # reached through the traps
+clean() { trap '' INT TERM HUP; rm -rf "${work:?}"; }
+trap clean EXIT
+trap 'clean; exit 130' INT; trap 'clean; exit 143' TERM; trap 'clean; exit 129' HUP
 (umask 077; kubectl config view --raw --flatten --minify --context "$KUBE_CONTEXT" >"$work/kubeconfig" 2>/dev/null) ||
   die "no context $KUBE_CONTEXT in the kubeconfig"
-k() { kubectl --kubeconfig "$work/kubeconfig" --context "$KUBE_CONTEXT" "$@"; }
+# shellcheck source=scripts/orce-runner-egress/quoting.sh disable=SC1091
+. "$root/scripts/orce-runner-egress/quoting.sh"
+k() { quoting kubectl --kubeconfig "$work/kubeconfig" --context "$KUBE_CONTEXT" "$@"; }
 
 fail=0
 good() { echo "ok    $1"; }
@@ -241,7 +249,7 @@ if [ "$mode" = apply ]; then
       if create "$have_crb"; then say "put $crb back"
       else bad "could not put $crb back: sa-role.sh rollback $backup --write"; fi
     fi
-    for r in "${created[@]}"; do
+    for r in ${created[@]+"${created[@]}"}; do   # Bash 3.2 takes an empty array for one that is not set
       if k -n "$ns" delete "$r" "$name" --ignore-not-found >/dev/null; then say "removed the ${r%%.*} $name"
       else bad "could not remove the ${r%%.*} $name"; fi
     done

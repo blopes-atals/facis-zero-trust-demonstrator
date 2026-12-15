@@ -335,9 +335,9 @@ jobs:
       - name: Run the cases of the reset callers check
         run: scripts/verify-zone-b-reset/reset_callers_test.sh
 
-  # The judgement of the ORCE egress policies (scripts/orce-runner-egress/policy.sh check and check-installed):
-  # what it must refuse, from reads given by a stand-in kubectl. Seconds, bash and jq only; the rehearsal on kind
-  # is scripts/verify-orce-runner-egress/verify.sh, run by hand.
+  # The judgement of the ORCE egress policies (scripts/orce-runner-egress/policy.sh): what check and
+  # check-installed must refuse, and what apply undoes when it is cut short, against a stand-in cluster. Two minutes or
+  # so, bash and jq only; the rehearsal on kind is scripts/verify-orce-runner-egress/verify.sh, run by hand.
   orce-egress-check:
     name: ORCE egress policies check
     runs-on: ubuntu-latest

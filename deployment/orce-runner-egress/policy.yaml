@@ -37,7 +37,8 @@ spec:
     - action: Pass
 ---
 # The nodes themselves, with their host-network pods, where the provider registers them as host endpoints
-# with this label (HOST_ENDPOINTS=yes). ORCE's own traffic is forwarded, not sent, by the node: untouched.
+# with this label (HOST_ENDPOINTS=yes, which policy.sh asks for outside the rehearsal, as it does for the rule on
+# zone A's NodePort in both policies). ORCE's own traffic is forwarded, not sent, by the node: untouched.
 apiVersion: projectcalico.org/v3
 kind: GlobalNetworkPolicy
 metadata:

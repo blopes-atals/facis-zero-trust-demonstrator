@@ -11,7 +11,7 @@
 #
 #   scripts/verify-orce-runner-egress/sa-role.sh [--out DIR]     the record goes to DIR/sa-role.log
 #
-# Exit 1 when a line says FAIL. Needs kind, docker, kubectl and jq. KEEP=1 keeps the cluster.
+# Exit 1 when a line says FAIL. Needs kind, docker, kubectl and jq; the Bash 3.2 of macOS is enough. KEEP=1 keeps the cluster.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -88,6 +88,7 @@ snapshot() {
   done
 }
 can() { k auth can-i "$1" "$2" --as="system:serviceaccount:$ns:$sa" "${@:3}" 2>/dev/null || true; }
+mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }   # GNU's stat, else BSD's
 before="$(snapshot)"
 same_as_before() { expect "$1: the binding, the ClusterRole, no Role or RoleBinding" "as before" "$([ "$(snapshot)" = "$before" ] && echo "as before" || echo changed)"; }
 
@@ -199,8 +200,8 @@ expect "  the Role, as in orce-sa-role.yaml" \
   "$(k create --dry-run=client -o json -f deployment/orce-runner-egress/orce-sa-role.yaml | jq -cS 'if .items then .items[] else . end | select(.kind == "Role") | .rules')" \
   "$(k -n "$ns" get role "$name" -o json | jq -cS .rules)"
 expect "  the RoleBinding's subject" "ServiceAccount/$ns/$sa" "$(k -n "$ns" get rolebinding "$name" -o jsonpath='{.subjects[0].kind}/{.subjects[0].namespace}/{.subjects[0].name}')"
-expect "  the backup directory's mode" 700 "$(stat -c %a "$work/backup")"
-expect "  the backup files' mode" "600 600" "$(stat -c %a "$work/backup/clusterrolebinding.json" "$work/backup/clusterrole.json" | xargs)"
+expect "  the backup directory's mode" 700 "$(mode "$work/backup")"
+expect "  the backup files' mode" "600 600" "$(mode "$work/backup/clusterrolebinding.json") $(mode "$work/backup/clusterrole.json")"
 expect "  the binding in the backup is the one there was" \
   "$(head -1 <<<"$before")" \
   "$(jq -cS '{kind, name: .metadata.name, labels: .metadata.labels, rules, roleRef, subjects}' "$work/backup/clusterrolebinding.json")"

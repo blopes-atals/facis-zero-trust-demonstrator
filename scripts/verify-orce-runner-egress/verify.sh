@@ -22,8 +22,13 @@
 # node and the other destination are stand-ins. Addresses are read at run time and redacted in the records.
 #
 #   verify.sh [--out DIR]   records in DIR (default .dev/orce-runner-egress)
-# Needs linux/amd64 with the wireguard module, docker, kind, kubectl, helm, curl, openssl and jq.
+# Needs Bash 4.4 or later, docker on a Linux kernel with the wireguard module, kind, kubectl, helm, curl, openssl and
+# jq. Run on linux/amd64 only. On macOS it takes calicoctl for it and no GNU tool, but it was never run there: whether
+# Docker's virtual machine has WireGuard, and runs ORCE's image, is not known, and it stops where they are missing.
 # KEEP=1 leaves the cluster for inspection.
+if ((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] < 404)); then
+  echo "verify.sh: needs Bash 4.4 or later, and this is $BASH_VERSION: on macOS, brew install bash, and have it first on PATH" >&2; exit 2
+fi
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -40,7 +45,7 @@ for record in run.txt matrix.md runner.yaml zone-b-edge.yaml environment.txt; do
 done
 started=$SECONDS
 # The image ORCE is built on: the check meant for ORCE's own container runs in it, with its Node.js.
-orce_image="$(sed -nE 's/^FROM (ecofacis\/xfsc-orce:\S+) AS orce$/\1/p' deployment/docker/orce/Dockerfile)"
+orce_image="$(sed -nE 's/^FROM (ecofacis\/xfsc-orce:[^[:space:]]+) AS orce$/\1/p' deployment/docker/orce/Dockerfile)"
 [ -n "$orce_image" ] || { echo "verify.sh: no ORCE image in deployment/docker/orce/Dockerfile" >&2; exit 1; }
 
 cluster=ztd-runner-egress
@@ -69,7 +74,13 @@ fetch() { # fetch <url> <file> <sha256>
 }
 
 fetch "https://raw.githubusercontent.com/projectcalico/calico/$CALICO_VERSION/manifests/calico.yaml" "$work/calico.yaml" "$CALICO_MANIFEST_SHA256"
-fetch "https://github.com/projectcalico/calico/releases/download/$CALICO_VERSION/calicoctl-linux-amd64" "$work/calicoctl" "$CALICOCTL_SHA256"
+case "$(uname -s)-$(uname -m)" in   # it runs here, not in the cluster
+  Linux-x86_64) asset=calicoctl-linux-amd64 asset_sha256="$CALICOCTL_SHA256" ;;
+  Darwin-x86_64) asset=calicoctl-darwin-amd64 asset_sha256="$CALICOCTL_DARWIN_AMD64_SHA256" ;;
+  Darwin-arm64) asset=calicoctl-darwin-arm64 asset_sha256="$CALICOCTL_DARWIN_ARM64_SHA256" ;;
+  *) die "no calicoctl pinned for $(uname -s) on $(uname -m)" ;;
+esac
+fetch "https://github.com/projectcalico/calico/releases/download/$CALICO_VERSION/$asset" "$work/calicoctl" "$asset_sha256"
 chmod +x "$work/calicoctl"
 # calicoctl prefers /etc/calico/calicoctl.cfg and CALICO_* variables to KUBECONFIG, and either may name a
 # real cluster: it gets a configuration of its own, which holds the kind cluster alone, and no environment.
@@ -82,33 +93,82 @@ spec:
   kubeconfig: $KUBECONFIG
 CFG
 calicoctl() { env -i PATH="$PATH" "$work/calicoctl" "$@" --config="$work/calicoctl.cfg"; }
+# Somebody else, who creates what $work/foreign.yaml has, or puts it in the place of what is there.
+cat >"$work/foreign" <<FOREIGN
+#!/bin/sh
+set -e
+if grep -q projectcalico "$work/foreign.yaml"; then set -- "\$1" "$work/calicoctl" "--config=$work/calicoctl.cfg"
+else set -- "\$1" "$(command -v kubectl)" "--kubeconfig=$KUBECONFIG"; fi
+[ "\$1" = create ] || "\$2" delete -f "$work/foreign.yaml" "\$3" </dev/null >/dev/null
+"\$2" create -f "$work/foreign.yaml" "\$3" </dev/null >/dev/null
+FOREIGN
 # The calicoctl that policy.sh gets: the same one, which fails where $work/fail says so ("early": before it
-# does anything; "late": after it did it, as when the answer is lost).
+# does anything; "late": after it did it, as when the answer is lost; "guest": the same, and somebody else has
+# created an object meanwhile; "edit": the same, and somebody else has changed the object since; "behindN": the write
+# arrives N seconds later). "foreign": somebody else creates one just before it, and it goes on.
+cat >"$work/behind" <<BEHIND
+#!/bin/sh
+# behind <seconds> <file>: the write, from a copy of its file, as policy.sh takes its own away with it
+cp "\$2" "$work/foreign.yaml"
+(sleep "\$1"; "$work/foreign" create) >/dev/null 2>&1 &
+BEHIND
 cat >"$work/flaky" <<FLAKY
 #!/bin/sh
 fail="\$(cat "$work/fail" 2>/dev/null)"
 if [ -n "\$fail" ]; then
   case "\$*" in *"\${fail#* }"*)
-    [ "\${fail%% *}" = early ] || "$work/calicoctl" "\$@" >/dev/null
-    echo "calicoctl: a failure of the rehearsal's making" >&2; exit 1 ;;
+    if [ "\${fail%% *}" = foreign ]; then "$work/foreign" create
+    else
+      case "\${fail%% *}" in behind*) fail="\${fail%% *}"; "$work/behind" "\${fail#behind}" "\$3"; echo "calicoctl: no answer" >&2; exit 1 ;; esac
+      [ "\${fail%% *}" = early ] || "$work/calicoctl" "\$@" >/dev/null
+      [ "\${fail%% *}" != guest ] || "$work/foreign" create
+      [ "\${fail%% *}" != edit ] || "$(command -v kubectl)" --kubeconfig="$KUBECONFIG" patch globalnetworkpolicies.crd.projectcalico.org ztd-egress.runner \\
+        --type merge -p '{"spec": {"order": 7}}' >/dev/null
+      echo "calicoctl: a failure of the rehearsal's making" >&2; exit 1
+    fi ;;
   esac
 fi
 exec "$work/calicoctl" "\$@"
 FLAKY
-# And its kubectl, which fails the read that $work/fail-read names, and answers as the nodes of another
-# cluster while $work/elsewhere is there.
+# And its kubectl, which does the same to the write of the edge part, fails the read that $work/fail-read names, and
+# answers as the nodes of another cluster while $work/elsewhere is there. Just before it deletes the object that
+# $work/meanwhile names, it does what that says: "swap" puts somebody else's in its place, "guest" creates what
+# somebody else has, "label" labels it; "TERM" or "INT", once, sends that signal to the whole process group while
+# kubectl, already started, waits for what to delete.
 mkdir "$work/bin"
 cat >"$work/bin/kubectl" <<FLAKY
 #!/bin/sh
 fail="\$(cat "$work/fail-read" 2>/dev/null)"
 if [ -n "\$fail" ]; then case "\$*" in *"\$fail"*) echo "kubectl: a failure of the rehearsal's making" >&2; exit 1 ;; esac; fi
+fail="\$(cat "$work/fail" 2>/dev/null)"
+case "\$*" in
+  *"create -f "*"\${fail#* }") case "\$fail" in
+    foreign*) "$work/foreign" create ;;
+    late*|edit*) "$(command -v kubectl)" "\$@" >/dev/null
+      case "\$fail" in edit*) "$(command -v kubectl)" --kubeconfig="$KUBECONFIG" -n xfsc-orce-dev patch networkpolicies.networking.k8s.io xfsc-orce-no-zone-b-edge \\
+        --type merge -p '{"spec": {"podSelector": {"matchLabels": {"app": "none"}}}}' >/dev/null ;; esac
+      echo "kubectl: a failure of the rehearsal's making" >&2; exit 1 ;;
+    behind*) fail="\${fail%% *}"; for file; do :; done; "$work/behind" "\${fail#behind}" "\$file"; echo "kubectl: no answer" >&2; exit 1 ;;
+  esac ;;
+esac
+meanwhile="\$(cat "$work/meanwhile" 2>/dev/null)"
+case "\$*" in *"delete --raw "*"/\${meanwhile#* } -f -") case "\${meanwhile%% *}" in
+  swap) "$work/foreign" replace ;;
+  guest) "$work/foreign" create ;;
+  label) case "\$*" in *networking.k8s.io*) kind=networkpolicies.networking.k8s.io ;; *) kind=globalnetworkpolicies.crd.projectcalico.org ;; esac
+    "$(command -v kubectl)" --kubeconfig="$KUBECONFIG" -n xfsc-orce-dev label "\$kind" "\${meanwhile#* }" seen=yes </dev/null >/dev/null ;;
+  TERM|INT) rm "${work:?}/meanwhile"; body="\$(cat)"
+    (sleep 2; echo "\$body") | "$(command -v kubectl)" "\$@" &
+    sleep 1; kill "-\${meanwhile%% *}" "-\$(ps -o pgid= -p \$\$ | tr -d ' ')"
+    status=0; wait "\$!" || status=\$?; echo "\$status" >"$work/answer"; exit "\$status" ;;
+esac ;; esac
 if [ -e "$work/elsewhere" ]; then case "\$*" in *"get nodes"*providerID*) echo "ionos://somebody-elses"; exit 0 ;; esac; fi
 exec "$(command -v kubectl)" "\$@"
 FLAKY
-chmod +x "$work/flaky" "$work/bin/kubectl"
+chmod +x "$work/flaky" "$work/bin/kubectl" "$work/foreign" "$work/behind"
 for image in "$CALICO_CNI_IMAGE" "$CALICO_NODE_IMAGE" "$CALICO_KUBE_CONTROLLERS_IMAGE"; do
   grep -q "image: ${image%@*}\$" "$work/calico.yaml" || die "the manifest does not name ${image%@*}"
-  sed -i "s|image: ${image%@*}\$|image: $image|" "$work/calico.yaml"
+  sed "s|image: ${image%@*}\$|image: $image|" "$work/calico.yaml" >"$work/calico.new" && mv "$work/calico.new" "$work/calico.yaml"
 done
 helm pull traefik --repo "$TRAEFIK_CHART_REPO" --version "$TRAEFIK_CHART_VERSION" --destination "$work" >/dev/null
 chart="$work/traefik-$TRAEFIK_CHART_VERSION.tgz"
@@ -381,7 +441,7 @@ s.on("timeout", () => { console.log("timeout"); s.destroy(); }).on("error", (e) 
 reads_trust_list() { # a GET of the trust list's path from ORCE's pod to the stand-in, over TLS: who answered, and the status
   k -n xfsc-orce-dev exec orce -c curl -- curl -sk --connect-timeout 5 --max-time 10 -w 'status=%{http_code}\n' \
     --resolve "trust-list.ext.test:443:$trust_list" https://trust-list.ext.test/tspa-service/tspa/v1/trust.facis.cloud/trust-list 2>&1 |
-    tr -d '\r' | sed -nE 's/^Name: //p; s/^status=//p' | paste -sd' ' || true
+    tr -d '\r' | sed -nE 's/^Name: //p; s/^status=//p' | paste -sd' ' - || true
 }
 
 # Each row: what is tried, then what each state must give (o open, r refused), in the order of $states.
@@ -504,6 +564,11 @@ policy() {
     RUNNER_CIDR="${RUNNER_AT:-$runner/32}" RUNNER_NODE_CIDRS="${NODES-$znode/32}" RUNNER_NODE_PORT="${NODE_PORT-$node_port}" \
     ZONE_B_EDGE_CIDR="${EDGE_AT:-$edge/32}" scripts/orce-runner-egress/policy.sh "$@"
 }
+# shellcheck disable=SC2317,SC2329  # stops calls it
+alone() { # alone <policy.sh arguments...>: in a process group of its own, for a signal to all of it
+  set -m; { trap : INT TERM; policy "$@"; } & set +m   # the shell in front of policy.sh waits for it
+  wait "$!"
+}
 show() { sed 's/^/      | /' "$work/policy.txt"; }
 passes() { # passes <what> <policy.sh arguments...>
   if policy "${@:2}" >"$work/policy.txt" 2>&1; then good "$2 $3: $1"; else bad "$2 $3 should pass: $1"; fi
@@ -515,7 +580,7 @@ quietly() { # quietly <what> <policy.sh arguments...>: passes, its output only w
 guarded() { # guarded <what> <why> <policy.sh arguments...>: stopped before anything is written, or read beyond the nodes
   local rc=0
   policy "${@:3}" >"$work/policy.txt" 2>&1 || rc=$?
-  if [ "$rc" = 2 ] && [ "$(wc -l <"$work/policy.txt")" = 1 ] && grep -qF "policy.sh: $2" "$work/policy.txt"; then good "$3 $4 stops: $1"
+  if [ "$rc" = 2 ] && [ "$(wc -l <"$work/policy.txt")" -eq 1 ] && grep -qF "policy.sh: $2" "$work/policy.txt"; then good "$3 $4 stops: $1"
   else bad "$3 $4 did not stop: $1"; show; fi
 }
 refuses() { # refuses <what> <the line it must fail on> <what it must name> <policy.sh arguments...>: that line alone
@@ -524,6 +589,22 @@ refuses() { # refuses <what> <the line it must fail on> <what it must name> <pol
     good "$4 $5 refuses: $1"; return
   else bad "$4 $5 failed for another reason: $1"; fi
   show
+}
+uncovered() { # uncovered <what> <the line it must fail on> <check|apply>: outside the rehearsal, on the runner part
+  if policy "$3" runner >"$work/policy.txt" 2>&1 || ! grep -qF "FAIL  $2" "$work/policy.txt" ||
+    { [ "$3" = apply ] && ! grep -q '^FAIL  nothing was written' "$work/policy.txt"; }; then bad "$3 runner went on outside the rehearsal without $1"; show
+  else good "$3 runner refuses, outside the rehearsal: without $1"; fi
+}
+stops() { # stops <what> <what it must say> <policy.sh arguments...>: a write that did not go as it should
+  if "${RUN:-policy}" "${@:3}" >"$work/policy.txt" 2>&1 || ! grep -qF -- "$2" "$work/policy.txt"; then bad "$3 $4 did not stop as it should: $1"; show
+  else good "$3 $4 stops: $1"; grep '^FAIL' "$work/policy.txt" | sed 's/^/      | /'; fi
+}
+# Whose the object is: this rehearsal's somebody else writes order 7 in a Calico policy, and selects no pod there is in the other.
+whose() { # whose <runner|edge>
+  local is
+  if [ "$1" = runner ]; then is="$(k get globalnetworkpolicies.crd.projectcalico.org ztd-egress.runner --ignore-not-found -o jsonpath='{.spec.order}')"
+  else is="$(k -n xfsc-orce-dev get networkpolicies.networking.k8s.io xfsc-orce-no-zone-b-edge --ignore-not-found -o jsonpath='{.spec.podSelector.matchLabels.app}')"; fi
+  case "$is" in "") echo nobody ;; 7|none) echo "somebody else" ;; *) echo ours ;; esac
 }
 settle() { sleep 10; }   # Felix programs a policy within a second or two; every row of the matrix opens a new connection
 
@@ -568,7 +649,7 @@ denied() { # denied <policy> [node] [address]
 # what was used by now. A use that got no answer says why, in curl's words.
 uses='%{stderr}%{http_code} exit=%{exitcode} new=%{num_connects} %{errormsg}\n'
 used_as() { # used_as <file>: "404 exit=0 new=1,404 exit=0 new=0,000 exit=28"; 28 is a timeout, here of the connect alone
-  sed -E 's/^(000 exit=[0-9]+) .*/\1/; s/ +$//' "$1" | paste -sd,
+  sed -E 's/^(000 exit=[0-9]+) .*/\1/; s/ +$//' "$1" | paste -sd, -
 }
 reset_allowed() { # reset_allowed <who> <namespace> <pod>
   local counts
@@ -604,7 +685,7 @@ held_connections() {
     "ORCE|xfsc-orce-dev|orce|$worker|"
   )
   used() { # used <n>: every connection was used n times by now
-    for f in "${files[@]}"; do [ "$(wc -l <"$f")" = "$1" ] || return 1; done
+    for f in "${files[@]}"; do [ "$(wc -l <"$f")" -eq "$1" ] || return 1; done
   }
   counting() { # counting <-I|-D>: the rules that count, which decide nothing
     for row in "${rows[@]}"; do
@@ -694,7 +775,13 @@ parts() { # parts: which objects of the runner part are there
 }
 
 sleep 5
-exec {log}> >(sed "s/\b${runner//./\\.}\b/<runner>/g; s/\b${other//./\\.}\b/<other>/g; s/\b${edge//./\\.}\b/<edge>/g; s/\b${znode//./\\.}\b/<zone A node>/g; s/\b${trust_list//./\\.}\b/<trust list>/g" | tee "$out/run.txt")
+# Each address by its name, wherever no further digit makes it another one; twice, as two in a row share what is between.
+redact=()
+for a in "$runner=<runner>" "$other=<other>" "$edge=<edge>" "$znode=<zone A node>" "$trust_list=<trust list>"; do
+  ip="${a%%=*}"
+  for _ in 1 2; do redact+=(-e "s/(^|[^0-9])${ip//./\\.}([^0-9]|\$)/\\1${a#*=}\\2/g"); done
+done
+exec {log}> >(sed -E "${redact[@]}" | tee "$out/run.txt")
 logger=$!
 {
   matrix_in 0
@@ -721,7 +808,7 @@ logger=$!
       IN=ztd-orce LABEL=app.kubernetes.io/name=orce guarded "the other ORCE, with REHEARSAL=1 on another cluster" "REHEARSAL=1 is for the rehearsal's own kind cluster" "$m" "$p"
     done
     guarded "REHEARSAL=1 on another cluster, the right ORCE" "REHEARSAL=1 is for the rehearsal's own kind cluster" apply "$p"
-    rm "$work/elsewhere"
+    rm "${work:?}/elsewhere"
   done
   expect "objects of ours after those" ",0" "$(parts),$(k get networkpolicies.networking.k8s.io -A -o name | grep -c zone-b-edge || true)"
   passes "the provider's firewall is known for what it is, nothing else stands in the way" check runner
@@ -729,6 +816,13 @@ logger=$!
   passes "ORCE found, nothing that adds to the policy" check edge
   if grep -q "^note  ORCE's own account (default) can create or enter pods in every namespace" "$work/policy.txt"; then good "check edge names the account of ORCE that can create pods anywhere"
   else bad "check edge does not name the account of ORCE that can create pods anywhere"; show; fi
+  # Outside the rehearsal, with addresses that are public and no host's: every way to the runner must be covered.
+  SWITCH="" RUNNER_AT=192.0.0.9/32 NODES=192.0.0.10/32 HOSTS=yes passes "outside the rehearsal, the nodes and the NodePort covered" check runner
+  for m in check apply; do
+    SWITCH="" RUNNER_AT=192.0.0.9/32 NODES=192.0.0.10/32 uncovered "the nodes" "HOST_ENDPOINTS=no: the nodes" "$m"
+    SWITCH="" RUNNER_AT=192.0.0.9/32 NODES="" NODE_PORT="" HOSTS=yes uncovered "zone A's nodes" "no node of zone A given" "$m"
+  done
+  expect "objects of ours after those" "" "$(parts)"
   refuses "nothing is installed yet" "the whole part is installed" "ztd-egress.runner: not there" check-installed runner
   refuses "nothing is installed yet" "the whole part is installed" "xfsc-orce-no-zone-b-edge: not there" check-installed edge
   LABEL=app=absent refuses "no pod with ORCE's label" "ORCE's pods" "none found" check runner
@@ -782,7 +876,7 @@ POLICY
     if policy apply "$p" >"$work/policy.txt" 2>&1 || ! grep -q '^FAIL  nothing was written' "$work/policy.txt"; then bad "apply $p went on past a read that failed"; show
     else good "apply $p writes nothing when a read fails"; fi
   done
-  rm "$work/fail-read"
+  rm "${work:?}/fail-read"
   k delete adminnetworkpolicies.policy.networking.k8s.io somebody-elses >/dev/null
   # What carries the runner part's names is judged before the other part is applied beside it.
   calicoctl apply -f - >/dev/null <<'POLICY'
@@ -958,7 +1052,105 @@ POLICY
       else expect "apply fails at $object ($when): what is left" "" "$(parts)"; fi
     done
   done
-  rm "$work/fail"
+  rm "${work:?}/fail"
+  # What somebody else creates between the read and the write stays, and so does what stands under it.
+  by_hand="reconcile it by hand. Created by this run and left:"
+  late_edge="late networkpolicy_xfsc-orce-no-zone-b-edge.yaml" late_runner="late globalnetworkpolicy_ztd-egress.runner.yaml"
+  cat >"$work/foreign.yaml" <<'POLICY'
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: xfsc-orce-no-zone-b-edge, namespace: xfsc-orce-dev}
+spec: {podSelector: {matchLabels: {app: none}}, policyTypes: [Egress], egress: [{}]}
+POLICY
+  echo "foreign networkpolicy_xfsc-orce-no-zone-b-edge.yaml" >"$work/fail"
+  stops "somebody else created the policy just before" "networkpolicy/xfsc-orce-no-zone-b-edge is there, and this run did not create it. Nothing more was deleted: $by_hand nothing" apply edge
+  expect "whose the policy is" "somebody else" "$(whose edge)"
+  k -n xfsc-orce-dev delete networkpolicy xfsc-orce-no-zone-b-edge >/dev/null
+  echo "$late_edge" >"$work/fail"
+  stops "the answer to the write is lost, and what it wrote is known by its id" "networkpolicy/xfsc-orce-no-zone-b-edge removed again" apply edge
+  expect "whose the policy is" nobody "$(whose edge)"
+  echo "swap xfsc-orce-no-zone-b-edge" >"$work/meanwhile"
+  stops "somebody else's takes its place just before its removal" "networkpolicy/xfsc-orce-no-zone-b-edge is there again, and this run did not create it" apply edge
+  expect "whose the policy is" "somebody else" "$(whose edge)"
+  k -n xfsc-orce-dev delete networkpolicy xfsc-orce-no-zone-b-edge >/dev/null
+  echo "label xfsc-orce-no-zone-b-edge" >"$work/meanwhile"
+  stops "a label is added just before its removal" "networkpolicy/xfsc-orce-no-zone-b-edge was changed just before its deletion, and stays. Nothing more was deleted: $by_hand networkpolicy/xfsc-orce-no-zone-b-edge" apply edge
+  expect "whose the policy is" ours "$(whose edge)"
+  k -n xfsc-orce-dev delete networkpolicy xfsc-orce-no-zone-b-edge >/dev/null
+  rm "${work:?}/meanwhile"
+  echo "edit networkpolicy_xfsc-orce-no-zone-b-edge.yaml" >"$work/fail"
+  stops "somebody else changes it after its creation" "networkpolicy/xfsc-orce-no-zone-b-edge was changed (generation 2) after this run created it" apply edge
+  expect "whose the policy is" "somebody else" "$(whose edge)"
+  k -n xfsc-orce-dev delete networkpolicy xfsc-orce-no-zone-b-edge >/dev/null
+  unsure="is not there, but unless the cluster refused it above, its write may still arrive"
+  echo "behind3 networkpolicy_xfsc-orce-no-zone-b-edge.yaml" >"$work/fail"
+  stops "the write arrives while it undoes" "networkpolicy/xfsc-orce-no-zone-b-edge removed again" apply edge
+  expect "whose the policy is" nobody "$(whose edge)"
+  echo "behind25 networkpolicy_xfsc-orce-no-zone-b-edge.yaml" >"$work/fail"
+  stops "the write has not arrived when it ends" "networkpolicy/xfsc-orce-no-zone-b-edge $unsure" apply edge
+  expect "whose the policy is then" nobody "$(whose edge)"
+  rm "${work:?}/fail"; sleep 30
+  expect "and when the write has arrived (limit)" ours "$(whose edge)"
+  passes "as the line above says, it shows what arrived" check edge
+  quietly "what arrived" withdraw edge
+  cat >"$work/foreign.yaml" <<'POLICY'
+apiVersion: projectcalico.org/v3
+kind: GlobalNetworkPolicy
+metadata: {name: ztd-egress.runner}
+spec: {tier: ztd-egress, order: 7, selector: "app == 'none'", types: [Egress], egress: [{action: Pass}]}
+POLICY
+  echo "foreign globalnetworkpolicy_ztd-egress.runner.yaml" >"$work/fail"
+  HOSTS=yes stops "somebody else created the policy just before" "globalnetworkpolicy/ztd-egress.runner is there, and this run did not create it. Nothing more was deleted: $by_hand tier/ztd-egress" apply runner
+  expect "whose the policy is" "somebody else" "$(whose runner)"
+  expect "what is left" ztd-egress,ztd-egress.runner "$(parts)"
+  rm "${work:?}/fail"
+  quietly "once it is known whose they are" withdraw runner
+  echo "$late_runner" >"$work/fail"; echo "swap ztd-egress.runner" >"$work/meanwhile"
+  HOSTS=yes stops "somebody else's takes its place just before its removal" "globalnetworkpolicy/ztd-egress.runner is there again, and this run did not create it. Nothing more was deleted: $by_hand tier/ztd-egress" apply runner
+  expect "whose the policy is" "somebody else" "$(whose runner)"
+  expect "what is left" ztd-egress,ztd-egress.runner "$(parts)"
+  quietly "once it is known whose they are" withdraw runner
+  echo "label ztd-egress.runner" >"$work/meanwhile"
+  HOSTS=yes stops "a label is added just before its removal" "globalnetworkpolicy/ztd-egress.runner was changed just before its deletion, and stays. Nothing more was deleted: $by_hand tier/ztd-egress globalnetworkpolicy/ztd-egress.runner" apply runner
+  expect "what is left" ztd-egress,ztd-egress.runner "$(parts)"
+  rm "${work:?}/meanwhile"
+  quietly "once it is known whose they are" withdraw runner
+  echo "edit globalnetworkpolicy_ztd-egress.runner.yaml" >"$work/fail"
+  HOSTS=yes stops "somebody else changes it after its creation" "globalnetworkpolicy/ztd-egress.runner was changed (generation 2) after this run created it" apply runner
+  expect "whose the policy is" "somebody else" "$(whose runner)"
+  quietly "once it is known whose they are" withdraw runner
+  for signal in INT TERM; do   # INT is ignored by a kubectl whose parent ignores it; a TERM ends it
+    echo "$late_runner" >"$work/fail"; echo "$signal ztd-egress.runner" >"$work/meanwhile"; rm -f "${work:?}/answer"
+    HOSTS=yes RUN=alone stops "$signal to its whole process group while it undoes" "tier/ztd-egress removed again" apply runner
+    expect "the kubectl that was deleting then ended with" "$([ "$signal" = INT ] && echo 0 || echo 143)" "$(cat "$work/answer" 2>/dev/null)"
+    expect "what is left" "" "$(parts)"
+  done
+  rm "${work:?}/fail"
+  sed 's/ztd-egress.runner/ztd-egress.guest/' "$work/foreign.yaml" >"$work/guest.yaml" && mv "$work/guest.yaml" "$work/foreign.yaml"
+  echo "guest globalnetworkpolicy_ztd-egress.runner.yaml" >"$work/fail"
+  HOSTS=yes stops "the tier holds somebody else's policy" "tier/ztd-egress holds policies that are not of this run: GlobalNetworkPolicy/ztd-egress.guest. Nothing more was deleted: $by_hand tier/ztd-egress" apply runner
+  expect "what is left" ztd-egress,ztd-egress.guest "$(parts)"
+  rm "${work:?}/fail"
+  calicoctl delete globalnetworkpolicy ztd-egress.guest >/dev/null
+  quietly "once that is gone" withdraw runner
+  echo "$late_runner" >"$work/fail"; echo "guest ztd-egress" >"$work/meanwhile"
+  HOSTS=yes stops "somebody else adds a policy to the tier just before its removal" \
+    "policies were added to tier/ztd-egress before it was removed, and are there without their tier: GlobalNetworkPolicy/ztd-egress.guest" apply runner
+  expect "what is left" ztd-egress.guest "$(parts)"
+  rm "${work:?}/fail" "${work:?}/meanwhile"
+  k delete globalnetworkpolicies.crd.projectcalico.org ztd-egress.guest >/dev/null
+  sed 's/^kind: Global/kind: StagedGlobal/' "$work/foreign.yaml" >"$work/guest.yaml" && mv "$work/guest.yaml" "$work/foreign.yaml"
+  echo "guest globalnetworkpolicy_ztd-egress.runner.yaml" >"$work/fail"
+  HOSTS=yes stops "the tier holds somebody else's staged policy" "tier/ztd-egress holds policies that are not of this run: StagedGlobalNetworkPolicy/ztd-egress.guest. Nothing more was deleted: $by_hand tier/ztd-egress" apply runner
+  rm "${work:?}/fail"
+  stops "the staged policy is still there" "the tier holds policies that are not of this part, and stays: StagedGlobalNetworkPolicy/ztd-egress.guest" withdraw runner
+  calicoctl delete stagedglobalnetworkpolicy ztd-egress.guest >/dev/null
+  quietly "once that is gone" withdraw runner
+  # Read by nobody after its first write: the part is written and checked as with a reader, and the rest is on stderr.
+  HOSTS=yes policy apply runner 2>"$work/policy.txt" | sed '/^ok    tier.ztd-egress written$/q' >/dev/null || true
+  if grep -q '^ok    the whole part is installed' "$work/policy.txt"; then good "apply runner goes on when nobody reads its output any more"; else bad "apply runner did not go on when nobody read its output any more"; show; fi
+  expect "what is there" ztd-egress,ztd-egress.runner,ztd-egress.runner-hosts "$(parts)"
+  quietly "after that" withdraw runner
   HOSTS=yes policy render runner >"$work/runner.yaml"
   # Its three objects, one file each: tier.yaml, runner.yaml and hosts.yaml.
   awk -v dir="$work" 'BEGIN { split("tier runner hosts", names, " ") } $0 == "---" { n++; next } n < 3 { print > (dir "/" names[n + 1] ".part") }' "$work/runner.yaml"
@@ -976,6 +1168,11 @@ POLICY
   # The tier gone from under its policies, by a hand or a provider: Calico then reads them after all others, so
   # they refuse only what no other policy has allowed before. Nothing else is cut.
   HOSTS=yes quietly "the whole part" apply runner
+  # calicoctl keeps an object's annotations inside the stored one's: undo reads the id there.
+  ids="$(k get tiers.crd.projectcalico.org,globalnetworkpolicies.crd.projectcalico.org -o json |
+    jq -r '.items[] | select(.metadata.name | startswith("ztd-egress")) | .metadata.annotations["projectcalico.org/metadata"] | fromjson | .annotations["ztd.facis.io/apply-run"] // "none"')"
+  if [ "$(grep -cE '^[0-9a-f]{32}$' <<<"$ids")" = 3 ] && [ "$(sort -u <<<"$ids" | grep -c .)" = 1 ]; then good "the three objects carry the one id of their run, where Calico keeps an object's annotations"
+  else bad "the three objects do not carry the one id of their run where Calico keeps an object's annotations"; fi
   k delete tiers.crd.projectcalico.org ztd-egress >/dev/null; settle
   expect "the policies without their tier: other workload -> other external" open "$(connect apps other "http://$other:443/")"
   settle
@@ -1011,7 +1208,7 @@ POLICY
       echo "$when delete $object" >"$work/fail"
       if policy withdraw runner >"$work/policy.txt" 2>&1 || ! grep -q "FAIL .*was not removed" "$work/policy.txt"; then bad "withdraw did not stop at ${object% } ($when)"; show
       else expect "withdraw fails at ${object% } ($when): what is left" "$rest" "$(parts)"; fi
-      rm "$work/fail"
+      rm "${work:?}/fail"
       quietly "from there" withdraw runner
       expect "what is left" "" "$(parts)"
     done

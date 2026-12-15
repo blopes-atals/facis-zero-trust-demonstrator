@@ -25,7 +25,10 @@
 # in), and what is in force on zone B, which reset_callers.sh reads there.
 #
 #   verify.sh [--out DIR]   records in DIR (default .dev/zone-b-reset)
-# Needs docker, kind, kubectl, helm, curl, openssl and jq. KEEP=1 leaves the cluster.
+# Needs Bash 4.4 or later, docker, kind, kubectl, helm, curl, openssl and jq. Not run on macOS. KEEP=1 leaves the cluster.
+if ((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] < 404)); then
+  echo "verify.sh: needs Bash 4.4 or later, and this is $BASH_VERSION: on macOS, brew install bash, and have it first on PATH" >&2; exit 2
+fi
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -441,7 +444,7 @@ MORE
   esac
   k -n "$ns" rollout restart deploy/ztd-protected-resource >/dev/null
   k -n "$ns" rollout status deploy/ztd-protected-resource --timeout=180s >/dev/null
-  for _ in $(seq 1 60); do [ "$(k -n "$ns" get pods -l app.kubernetes.io/name=ztd-protected-resource -o name | wc -l)" = 1 ] && break; sleep 1; done
+  for _ in $(seq 1 60); do [ "$(k -n "$ns" get pods -l app.kubernetes.io/name=ztd-protected-resource -o name | wc -l)" -eq 1 ] && break; sleep 1; done
   echo "      the Resource restarted"
   expect "control, the guard's identity: POST /demo" 200 "$(call "$ns" guard POST "$resource/demo")"
   refused network "the identity that had been given" ztd-data runner

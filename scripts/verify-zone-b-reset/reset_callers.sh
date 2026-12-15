@@ -30,7 +30,8 @@
 # another container that may change the pod's network, and a proxy image or bootstrap of the pod's own, any of
 # which could take the check out of the sidecar.
 #
-# Needs bash, jq 1.7 or later and kubectl. Every kubectl call is a `get` (and one `api-resources`) with the context given.
+# Needs bash (the 3.2 of macOS is enough), jq 1.7 or later and kubectl. Every kubectl call is a `get` (and one
+# `api-resources`) with the context given.
 set -euo pipefail
 prog=reset_callers.sh
 # jq 1.7, the version it was tested with, or later.
