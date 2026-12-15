@@ -1,0 +1,45 @@
+# The rights of ORCE's service account, xfsc-orce-sa in xfsc-orce-dev, in place of the ClusterRoleBinding
+# xfsc-orce-dev-deployer-binding, which lets it create namespaces and Deployments in every namespace.
+#
+# Neither the running ORCE nor the candidate's flows call the Kubernetes API, so no flow needs these rights.
+# What stays is the reading the old ClusterRole gave in ORCE's own namespace, for whoever uses the kubectl that
+# ORCE's image ships (an operator in its terminal, a flow added later): they keep their view and nothing more.
+# If nobody needs that view either, the Role and RoleBinding can go too, and the account then has no rights. Nothing is created, patched or deleted: a Deployment in this namespace with
+# ORCE's label would pass for ORCE in both egress policies, and the settings ConfigMap is ORCE's code at its
+# next start. namespaces and ingressclasses are cluster-wide and cannot be in a Role; they are dropped.
+#
+# Applied, checked and taken back by scripts/orce-runner-egress/sa-role.sh, which compares the cluster with
+# this file: change one and the other together.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: xfsc-orce-app
+  namespace: xfsc-orce-dev
+  labels:
+    app.kubernetes.io/managed-by: orce-sa-role
+rules:
+  - apiGroups: [""]
+    resources: [configmaps, services]
+    verbs: [get, list]
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, list]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: xfsc-orce-app
+  namespace: xfsc-orce-dev
+  labels:
+    app.kubernetes.io/managed-by: orce-sa-role
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: xfsc-orce-app
+subjects:
+  - kind: ServiceAccount
+    name: xfsc-orce-sa
+    namespace: xfsc-orce-dev

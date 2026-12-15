@@ -129,6 +129,37 @@ the cluster, the feed bridge among them, stay open. It selects no other pod.
   proxy that forwards to it for ORCE are not.
 - Only IPv4 stays allowed. On a cluster with IPv6, ORCE loses it.
 
+## ORCE's service account, reading only
+
+`orce-sa-role.yaml` is proposed, not applied. It replaces the ClusterRoleBinding `xfsc-orce-dev-deployer-binding` with a Role and a
+RoleBinding in `xfsc-orce-dev`. Today that binding lets `xfsc-orce-sa` create namespaces, and Deployments with any label, in every
+namespace. A pod created that way passes for ORCE in both parts above, or sits outside the `edge` part. ORCE's flows do not call the
+Kubernetes API, so no flow needs these rights. The Role keeps only `get` and `list` on ConfigMaps, Services, Deployments and
+Ingresses of its own namespace, the view the old ClusterRole gave there, for whoever uses the `kubectl` in ORCE's image; if nobody
+does, the Role can go too. It keeps no `create`, because a Deployment there with ORCE's label would pass for ORCE. It keeps no
+`patch` on ConfigMaps either: `xfsc-orce-settings` is ORCE's `settings.js`.
+
+```bash
+export KUBE_CONTEXT=<context>
+scripts/orce-runner-egress/sa-role.sh plan                          # reads only
+scripts/orce-runner-egress/sa-role.sh apply <new private dir>       # dry run: checks and steps, writes nothing
+scripts/orce-runner-egress/sa-role.sh apply <new private dir> --write
+scripts/orce-runner-egress/sa-role.sh rollback <that dir> --write   # the binding back from the saved copy
+```
+
+- **`apply --write`:**
+  1. saves the binding and its ClusterRole;
+  2. creates the Role and the RoleBinding;
+  3. reads the binding again and deletes it only if it is still the one saved (the ClusterRole stays, unbound);
+  4. reads the account's rights back with `kubectl auth can-i --as`.
+- **On a failed step,** it puts the binding back and removes what it created.
+- **It refuses, before writing,** any state it does not know, a ClusterRole whose rules are not those read on the cluster included.
+- **`rollback`** reads each file of the copy once, accepts only one object of the expected form (the binding to the account alone,
+  the ClusterRole with the rules read), and creates what it checked, never the file itself: the ClusterRole without labels, which
+  could add its rules to an aggregated role. A write it is refused stops it with a FAIL line; it can be run again from what it left.
+- **`scripts/verify-orce-runner-egress/sa-role.sh` rehearses all of it on kind,** writes refused half way, a run stopped half way
+  and forged copies included.
+
 ## What the rehearsal does not show
 
 Istio ambient, whether the provider's reconciliation leaves the tier in place, zone A's load balancer,
