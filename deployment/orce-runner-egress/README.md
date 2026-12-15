@@ -70,7 +70,7 @@ no partial state opens or cuts anything else.
 | its public address, from a pod | `ztd-egress.runner` |
 | its NodePort on zone A's nodes, from a pod | the same, when `RUNNER_NODE_CIDRS` and `RUNNER_NODE_PORT` are given |
 | both, from a node or a host-network pod | `ztd-egress.runner-hosts`, with `HOST_ENDPOINTS=yes`; it needs every node registered as a host endpoint with `role=hostendpoint`, on the interface the node leaves through. `check` reads the first and prints the interfaces |
-| a connection opened before | nothing: restart the runner after applying, and each client has to connect again |
+| a connection opened before | nothing: it is still answered, an isolation failure until the runner restarts. Restart the runner after applying, and each client has to connect again |
 
 The cluster must let its administrator create a `Tier` and leave it alone: a provider that reconciles
 Calico's objects could remove it. Without the tier Calico reads its policies after all others: the runner is
@@ -92,8 +92,10 @@ of the cluster.
 
 ## Zone B's entry, closed to ORCE
 
-ORCE reaches zone B through the runner's steps only, never by calling zone B's public entry. The
-NetworkPolicy `xfsc-orce-no-zone-b-edge` selects ORCE's pods and allows every IPv4 destination except that
+An ORCE with this repository's Journey flow does call zone B's public entry: its Participant panel reads
+`/state` there and sends `/demo` and `/reset` (`flows/demonstrator/participant-runtime.js`). The runner's steps
+do not go there: both its resets act on zone A's services. This part closes the entry to ORCE's pods, and with
+it that panel. The NetworkPolicy `xfsc-orce-no-zone-b-edge` selects ORCE's pods and allows every IPv4 destination except that
 one address: the runner, the rest of the Internet, the cluster DNS, the Kubernetes API and the Services of
 the cluster, the feed bridge among them, stay open. It selects no other pod.
 
@@ -104,14 +106,25 @@ the cluster, the feed bridge among them, stay open. It selects no other pod.
   cancels a default deny, or any narrower egress, that ORCE's pods had. `check` refuses on any other egress
   policy that selects them, or could select their next version; resolve that one first. Run
   `check-installed` again whenever an egress policy is added.
-- It closes the address for everything in ORCE. If something there must still call zone B's entry (the TRAIN
-  publisher's `TSPA_URL`, for one), that stops working: confirm it before applying.
+- It closes the address for everything in ORCE. The Participant panel of the Journey flow stops working: its
+  state, demo and reset all go to that address. So does anything else there that calls zone B's entry.
+  Confirm what ORCE still needs before applying.
+- TRAIN: reads of the trust list at `tspa.facis.cloud` go to `tspa-public`, another address, and stay reachable
+  from ORCE's pod. Publishing is another matter: it uses the TSPA's write API, which `tspa-public` does not
+  serve. ORCE's container had no `TSPA_URL` on 14 December 2026, so it publishes nothing through zone B's entry; a
+  `TSPA_URL` set to that entry would be refused.
 - It closes the address to ORCE's pods, not to whoever controls ORCE: with an account that may
   create workloads elsewhere, or a Service and an Ingress, it can still reach it.
-- The other ORCE of the cluster still reaches the address, as every other pod does.
+- The other ORCE of the cluster still reaches the address, as every other pod and the ingress do, and this
+  policy does not stop them from resetting zone B's Participant. The entry forwards every path to it, and in
+  the rehearsal (`scripts/verify-zone-b-reset`) a `POST /reset` through the entry does reset it under the
+  hand-written policy that zone B's records show; with the chart's policies alone it is refused. The Protected
+  Resource there refuses everybody in the rehearsal, and the entry does not lead to it. What is in force on zone
+  B, `reset_callers.sh` reads.
 - A pod of ORCE that were given the label `role=hostendpoint` would get the provider's `Allow`, and with it the
   address. `check` finds the label on pods and on built-in workloads, when it is run.
-- A connection opened before the policy stays open. Restart ORCE after applying it, so that none is left.
+- A connection opened before the policy is still answered after it: an isolation failure until ORCE
+  restarts. Restart ORCE after applying it, so that none is left.
 - Only the one address is closed. Zone B's other addresses, a new address of the entry, and a pod or
   proxy that forwards to it for ORCE are not.
 - Only IPv4 stays allowed. On a cluster with IPv6, ORCE loses it.

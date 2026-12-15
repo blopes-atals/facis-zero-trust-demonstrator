@@ -13,11 +13,13 @@
 #
 # The runner is the real one (services/scenario-hooks, with its PostgreSQL) in front of the real
 # Participant and Protected Resource, all built from this checkout and run as containers outside the
-# cluster: ORCE's two reset calls must reach both services' POST /reset, and nobody else's may. They run
-# without zone A's mesh, so the services' own identity rule, the zone's routes and its load balancer are
-# not proved here. A refusal counts only beside a destination the same pod still reaches, and with the
-# packets that the policy's own deny rules counted on the nodes. Zone B's entry, zone A's node and the
-# other destination are stand-ins. Addresses are read at run time and redacted in the records.
+# cluster: ORCE's two reset calls must reach both services' POST /reset, and nobody else's may. Connections
+# opened before the policies are held from each node, by the runner's address and by its NodePort: each is
+# still answered after the policies, an isolation failure until the runner restarts. The services run
+# without zone A's mesh, so their own identity rule, the zone's routes and its load balancer are not proved
+# here. A refusal counts only beside a destination the same pod still reaches, and with the
+# packets that the policy's own deny rules counted on the nodes. Zone B's entry, TRAIN's public entry, zone A's
+# node and the other destination are stand-ins. Addresses are read at run time and redacted in the records.
 #
 #   verify.sh [--out DIR]   records in DIR (default .dev/orce-runner-egress)
 # Needs linux/amd64 with the wireguard module, docker, kind, kubectl, helm, curl, openssl and python3.
@@ -45,7 +47,7 @@ cluster=ztd-runner-egress
 context="kind-$cluster"
 node="$cluster-control-plane"
 worker="$cluster-worker"
-externals=(ztd-re-runner ztd-re-postgres ztd-re-participant ztd-re-resource ztd-re-other ztd-re-edge ztd-re-znode-other ztd-re-znode)
+externals=(ztd-re-runner ztd-re-postgres ztd-re-participant ztd-re-resource ztd-re-other ztd-re-edge ztd-re-trust-list ztd-re-znode-other ztd-re-znode)
 services=(scenario-hooks participant protected-resource)
 work="$(mktemp -d)"
 export KUBECONFIG="$work/kubeconfig"   # never the caller's: it may name real clusters
@@ -185,13 +187,18 @@ docker run -d --name ztd-re-runner --network kind -v "$work/tls:/tls:ro" ztd-re/
   --participant-url http://ztd-re-participant:8085 --resource-url http://ztd-re-resource:8086 >/dev/null
 docker run -d --name ztd-re-other --network kind "${aliases[@]}" "$WHOAMI_IMAGE" --port 443 >/dev/null
 docker run -d --name ztd-re-edge --network kind "$WHOAMI_IMAGE" --port 443 >/dev/null
+# A stand-in for TRAIN's public entry, which has an address of its own: it shows that the address stays
+# reachable with zone B's entry closed, and nothing about TRAIN or about publishing to it.
+docker run -d --name ztd-re-trust-list --network kind -v "$work/tls/tls.crt:/tls/tls.crt:ro" -v "$work/tls/tls.key:/tls/tls.key:ro" "$WHOAMI_IMAGE" --port 443 --name trust-list \
+  --cert /tls/tls.crt --key /tls/tls.key >/dev/null
 # A node of zone A: the runner's NodePort, and another port that has nothing to do with it.
 node_port=30443
 docker run -d --name ztd-re-znode --network kind "$WHOAMI_IMAGE" --port "$node_port" >/dev/null
 docker run -d --name ztd-re-znode-other --network container:ztd-re-znode "$WHOAMI_IMAGE" --port 30080 >/dev/null
 address() { docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}}' "$1"; }
 runner="$(address ztd-re-runner)"; other="$(address ztd-re-other)"; edge="$(address ztd-re-edge)"; znode="$(address ztd-re-znode)"
-for a in "$runner" "$other" "$edge" "$znode"; do [ -n "$a" ] || die "an external destination has no address"; done
+trust_list="$(address ztd-re-trust-list)"
+for a in "$runner" "$other" "$edge" "$znode" "$trust_list"; do [ -n "$a" ] || die "an external destination has no address"; done
 
 echo "== workloads"
 pod() { # pod <namespace> <name> <labels> [hostNetwork] [node]
@@ -344,6 +351,8 @@ helm --kube-context "$context" install traefik "$chart" --namespace ztd-edge --c
 for ns in xfsc-orce-dev ztd-orce apps plane closed late backends; do k -n "$ns" wait --for=condition=Ready pod --all --timeout=600s >/dev/null; done
 
 # One connection: "open" for an HTTP answer, "refused" for a connect timeout (Calico drops), else what it was.
+# Any answer is "open", an error of authentication too: it shows that the listener was reached. Where a
+# refusal is expected, only "refused" passes; an outcome of unknown origin fails the run as well.
 connect() { # connect <namespace> <pod> <url>
   local code rc=0
   code="$(k -n "$1" exec "$2" -c curl -- curl -sk -o /dev/null -m 4 -w '%{http_code}' "$3" 2>/dev/null)" || rc=$?
@@ -369,6 +378,12 @@ const s = require("net").connect({host: process.argv[1], port: 443, timeout: 500
 s.on("timeout", () => { console.log("timeout"); s.destroy(); }).on("error", (e) => console.log(e.code));' "$1" 2>&1 || true
 }
 
+reads_trust_list() { # a GET of the trust list's path from ORCE's pod to the stand-in, over TLS: who answered, and the status
+  k -n xfsc-orce-dev exec orce -c curl -- curl -sk --connect-timeout 5 --max-time 10 -w 'status=%{http_code}\n' \
+    --resolve "trust-list.ext.test:443:$trust_list" https://trust-list.ext.test/tspa-service/tspa/v1/trust.facis.cloud/trust-list 2>&1 |
+    tr -d '\r' | sed -nE 's/^Name: //p; s/^status=//p' | paste -sd' ' || true
+}
+
 # Each row: what is tried, then what each state must give (o open, r refused), in the order of $states.
 matrix=(
   "ORCE -> runner|o o o o o"
@@ -381,6 +396,7 @@ matrix=(
   "ORCE -> Kubernetes API|o o o o o"
   "ORCE: external name resolved|o o o o o"
   "the other ORCE -> runner|o o r r o"
+  "the other ORCE -> runner's NodePort on a node of zone A|o o r r o"
   "the other ORCE -> zone B's entry|o o o o o"
   "the other ORCE -> other external|o o o o o"
   "neighbour in ORCE's namespace -> runner|o o r r o"
@@ -398,6 +414,8 @@ matrix=(
   "other workload -> Service in the cluster|o o o o o"
   "other workload -> Kubernetes API|o o o o o"
   "other workload on the second node -> runner|o o r r o"
+  "other workload on the second node -> runner's NodePort on a node of zone A|o o r r o"
+  "other workload on the second node -> another port of that node|o o o o o"
   "other workload on the second node -> other external|o o o o o"
   "ingress -> runner|o o r r o"
   "ingress -> zone B's entry|o o o o o"
@@ -409,11 +427,16 @@ matrix=(
   "plane pod (default deny) -> other external|r r r r r"
   "plane pod (default deny): external name resolved|o o o o o"
   "unlabelled namespace with a default deny -> other external|r r r r r"
+  "unlabelled namespace with a default deny: external name resolved|o o o o o"
   "observability backend (default deny) -> other external|r r r r r"
+  "observability backend (default deny): external name resolved|o o o o o"
   "host-network pod -> runner|o o o r o"
   "host-network pod -> runner's NodePort on a node of zone A|o o o r o"
+  "host-network pod -> another port of that node|o o o o o"
   "host-network pod -> other external|o o o o o"
   "host-network pod on the second node -> runner|o o o r o"
+  "host-network pod on the second node -> runner's NodePort on a node of zone A|o o o r o"
+  "host-network pod on the second node -> another port of that node|o o o o o"
   "host-network pod on the second node -> other external|o o o o o"
 )
 try() { # try <row> <state>
@@ -521,12 +544,31 @@ resets() {
 more() { # more <counts> <n for each service>: the counts after n further resets of each
   awk -v n="$2" '{ split($1, a, "="); split($2, b, "="); split($3, c, "="); printf "resource=%d participant=%d recorded=%d\n", a[2] + n, b[2] + n, c[2] + 2 * n }' <<<"$1"
 }
-# The packets that a policy's own deny rules counted, over both nodes: what explains a refusal.
-denied() { # denied <policy>
+on_node() { # on_node <node> <command...>: in the node's calico-node, which has the tools Calico writes its rules with
   local p
-  for p in $(k -n kube-system get pods -l k8s-app=calico-node -o name); do
-    k -n kube-system exec "$p" -c calico-node -- iptables-nft-save -c -t filter 2>/dev/null
-  done | awk -v c="\"Policy $1 egress\"" 'index($0, c) && / -d / { sub(/^\[/, ""); sub(/:.*/, ""); n += $0 } END { print n + 0 }'
+  p="$(k -n kube-system get pods -l k8s-app=calico-node --field-selector "spec.nodeName=$1" -o name)"
+  k -n kube-system exec "$p" -c calico-node -- "${@:2}" 2>/dev/null
+}
+# The packets counted by the saved rules on the input that name an address ("": any) as the destination and
+# are a source's, by the rehearsal's own comment, or a policy's. Calico writes the policy's name on the first
+# rule of its chain alone: the others are found by the chain.
+# shellcheck disable=SC2317,SC2329  # growth calls it by name
+sent_by() { awk -v c="\"rehearsal $1\"" -v d=" -d ${2:+$2/32 }" 'index($0, c) && index($0, d) { sub(/^\[/, ""); n += $0 } END { print n + 0 }'; }
+refused_by() {
+  awk -v c="\"Policy $1 egress\"" -v d=" -d ${2:+$2/32 }" 'index($0, c) { chain[$3] = 1 }
+    ($3 in chain) && index($0, d) { sub(/^\[/, ""); n += $0 } END { print n + 0 }'
+}
+# The packets that a policy's own deny rules counted, for every address or for one, over both nodes or on
+# one: what explains a refusal.
+denied() { # denied <policy> [node] [address]
+  local n
+  for n in ${2:-"$node" "$worker"}; do on_node "$n" iptables-nft-save -c -t filter; done | refused_by "$1" "${3:-}"
+}
+# One line per use of a held connection, on stderr, which curl does not hold back: the files have to say now
+# what was used by now. A use that got no answer says why, in curl's words.
+uses='%{stderr}%{http_code} exit=%{exitcode} new=%{num_connects} %{errormsg}\n'
+used_as() { # used_as <file>: "404 exit=0 new=1,404 exit=0 new=0,000 exit=28"; 28 is a timeout, here of the connect alone
+  sed -E 's/^(000 exit=[0-9]+) .*/\1/; s/ +$//' "$1" | paste -sd,
 }
 reset_allowed() { # reset_allowed <who> <namespace> <pod>
   local counts
@@ -541,6 +583,96 @@ reset_refused() { # reset_refused <who> <namespace> <pod> <policy>
   expect "$1: neither service was reset, the runner recorded no call" "$counts" "$(resets)"
   if [ "$(denied "$4")" -gt "$packets" ]; then good "$1: the deny rules of $4 counted the packets"; else bad "$1: the deny rules of $4 counted nothing"; fi
   expect "$1: control, the other external at the same moment" open "$(connect "$2" "$3" "http://$other:443/")"
+  expect "$1: control, the runner answers the approved ORCE at the same moment" open "$(connect "${APPROVED:-xfsc-orce-dev}" orce "https://$runner/")"
+}
+
+# Connections opened before the runner part is applied, from every node, each used three times 30 s apart:
+# before the policies, after them, and after the runner and the NodePort's stand-in restarted. The second use
+# is still answered: an isolation failure, expected, which the restart ends. Every pod holds one to the other
+# external meanwhile, which has to stay open, and ORCE's own have to come back.
+#
+# The third use must end in a connect timeout, and by the policy: the rehearsal counts the packets with which
+# each source asks each destination for a new connection, before any policy sees them, and the policy's rule for
+# that destination, on that node, must have refused exactly as many as its sources sent.
+held_connections() {
+  local row who ns pod on policy to address url ok want file its_ns its_pod its_node its_policy i n sent all refused files=() pids=() start rows=(
+    "other workload|apps|other|$worker|ztd-egress.runner"
+    "other workload on the second node|apps|other-node|$node|ztd-egress.runner"
+    "the other ORCE|ztd-orce|orce|$worker|ztd-egress.runner"
+    "host-network pod|apps|host-network|$worker|ztd-egress.runner-hosts"
+    "host-network pod on the second node|apps|host-network-node|$node|ztd-egress.runner-hosts"
+    "ORCE|xfsc-orce-dev|orce|$worker|"
+  )
+  used() { # used <n>: every connection was used n times by now
+    for f in "${files[@]}"; do [ "$(wc -l <"$f")" = "$1" ] || return 1; done
+  }
+  counting() { # counting <-I|-D>: the rules that count, which decide nothing
+    for row in "${rows[@]}"; do
+      IFS='|' read -r who ns pod on policy <<<"$row"
+      [ -n "$policy" ] || continue
+      for to in "$runner" "$znode"; do
+        case "$policy" in   # a host-network pod sends as its node does: its packets start there
+          *-hosts) on_node "$on" iptables-nft -w -t mangle "$1" OUTPUT -d "$to" -p tcp -m conntrack --ctstate NEW -m comment --comment "rehearsal $ns/$pod" ;;
+          *) on_node "$on" iptables-nft -w -t mangle "$1" PREROUTING -s "$(k -n "$ns" get pod "$pod" -o jsonpath='{.status.podIP}')" -d "$to" -p tcp -m conntrack --ctstate NEW -m comment --comment "rehearsal $ns/$pod" ;;
+        esac
+      done
+    done
+  }
+  snapshot() { # snapshot <before|after>: every rule of both nodes with its count
+    for n in "$node" "$worker"; do on_node "$n" iptables-nft-save -c >"$work/rules-$1-$n.txt"; done
+  }
+  growth() { # growth <node> <sent_by|refused_by> <source or policy> <address>
+    echo $(($("$2" "$3" "$4" <"$work/rules-after-$1.txt") - $("$2" "$3" "$4" <"$work/rules-before-$1.txt")))
+  }
+  counting -I
+  start=$SECONDS
+  for row in "${rows[@]}"; do
+    IFS='|' read -r who ns pod on policy <<<"$row"
+    for to in runner nodeport other; do
+      case "$to" in runner) url="https://$runner/" ;; nodeport) url="http://$znode:$node_port/" ;; *) url="http://$other:443/" ;; esac
+      files+=("$work/held-$ns-$pod-$to.txt")
+      # shellcheck disable=SC2016  # the pod's shell expands it
+      k -n "$ns" exec "$pod" -c curl -- sh -c 'exec curl -sk --rate 2/m --connect-timeout 4 -w "$2" \
+        -o /dev/null "$1" -o /dev/null "$1" -o /dev/null "$1" 2>&1' sh "$url" "$uses" >"${files[-1]}" 2>/dev/null &
+      pids+=($!)
+    done
+  done
+  for _ in $(seq 1 20); do used 1 && break; sleep 1; done
+  HOSTS=yes quietly "with connections open from every node" apply runner
+  if used 1; then good "every connection was opened before the policies, its next use is after them ($((SECONDS - start)) s)"; else bad "a connection was not open before the policies, or was used again too soon"; fi
+  for _ in $(seq 1 40); do used 2 && break; sleep 1; done
+  snapshot before
+  # One second to stop: all of it has to end before the connections' next use.
+  docker restart -t 1 ztd-re-runner ztd-re-znode >/dev/null
+  docker restart -t 1 ztd-re-znode-other >/dev/null   # it lives in the other's network
+  if used 2; then good "every connection was used once after the policies, and not again until the restart was over"; else bad "a connection was not used between the policies and the restart, or was used during it"; fi
+  [ "$(address ztd-re-runner) $(address ztd-re-znode)" = "$runner $znode" ] || die "a destination came back at another address"
+  for i in "${pids[@]}"; do wait "$i" || true; done
+  snapshot after
+  for i in "${!rows[@]}"; do
+    IFS='|' read -r who ns pod on policy <<<"${rows[$i]}"
+    for to in runner nodeport; do
+      ok=200 address="$znode"; [ "$to" = nodeport ] || { ok=404 address="$runner"; }
+      want="$ok exit=0 new=1,$ok exit=0 new=0" file="$work/held-$ns-$pod-$to.txt"
+      if [ -z "$policy" ]; then
+        expect "$who, connection to the $to: before the policies, after them, and a new one after the restart" "$want,$ok exit=0 new=1" "$(used_as "$file")"
+        continue
+      fi
+      expect "$who, connection to the $to opened before the policies: still answered after them, AN ISOLATION FAILURE UNTIL THE RESTART; after it, a connect timeout" \
+        "$want,000 exit=28" "$(used_as "$file")"
+      echo "      | after the restart: $(sed -n '3s/^000 exit=[0-9]* new=[0-9]* //p' "$file")"
+      sent="$(growth "$on" sent_by "$ns/$pod" "$address")" refused="$(growth "$on" refused_by "$policy" "$address")" all=0
+      for row in "${rows[@]}"; do
+        IFS='|' read -r _ its_ns its_pod its_node its_policy <<<"$row"
+        [ "$its_node|$its_policy" != "$on|$policy" ] || all=$((all + $(growth "$on" sent_by "$its_ns/$its_pod" "$address")))
+      done
+      if [ "$sent" -gt 0 ] && [ "$refused" = "$all" ]; then good "$who: $policy refused the packets to the $to on its own node: $sent of its own, $refused refused of $all sent"
+      else bad "$who: $policy did not refuse exactly the packets to the $to on its own node: $sent of its own, $refused refused of $all sent"; fi
+    done
+    expect "$who: control, its connection to the other external all the while" "200 exit=0 new=1,200 exit=0 new=0,200 exit=0 new=0" "$(used_as "$work/held-$ns-$pod-other.txt")"
+  done
+  counting -D
+  reset_allowed "ORCE, the runner restarted" xfsc-orce-dev orce
 }
 
 # A pod that keeps trying while policies come and go, until told to stop.
@@ -562,13 +694,17 @@ parts() { # parts: which objects of the runner part are there
 }
 
 sleep 5
-exec {log}> >(sed "s/\b${runner//./\\.}\b/<runner>/g; s/\b${other//./\\.}\b/<other>/g; s/\b${edge//./\\.}\b/<edge>/g; s/\b${znode//./\\.}\b/<zone A node>/g" | tee "$out/run.txt")
+exec {log}> >(sed "s/\b${runner//./\\.}\b/<runner>/g; s/\b${other//./\\.}\b/<other>/g; s/\b${edge//./\\.}\b/<edge>/g; s/\b${znode//./\\.}\b/<zone A node>/g; s/\b${trust_list//./\\.}\b/<trust list>/g" | tee "$out/run.txt")
 logger=$!
 {
   matrix_in 0
   echo "== the reset calls, before: any pod that holds the bearer resets both services"
   reset_allowed "ORCE" xfsc-orce-dev orce
   reset_allowed "other workload" apps other
+  counts="$(resets)"
+  expect "other workload without the bearer: the runner answers, so it was reached" 401 \
+    "$(k -n apps exec other -c curl -- curl -sk -o /dev/null -m 10 -w '%{http_code}' -X POST "https://$runner/steps/reset-resource" 2>/dev/null || true)"
+  expect "other workload without the bearer: no service was reset" "$counts" "$(resets)"
 
   echo "== the checks, before anything is applied"
   # ORCE is fixed: the rendering names it by itself, and only this cluster may be given another one.
@@ -680,15 +816,18 @@ POLICY
 
   echo "== zone B's entry, closed to ORCE"
   expect "from ORCE's own container, node -> zone B's entry" connect "$(from_orce "$edge")"
+  expect "control, ORCE's pod reaches the stand-in for TRAIN's public entry, before the policy" "trust-list 200" "$(reads_trust_list)"
   # One connection opened before the policy and used again 30 s later, after it.
-  k -n xfsc-orce-dev exec orce -c curl -- curl -s --rate 2/m -w '%{http_code} new=%{num_connects}\n' -o /dev/null "http://$edge:443/" -o /dev/null "http://$edge:443/" >"$work/held-edge.txt" 2>/dev/null &
+  # shellcheck disable=SC2016  # the pod's shell expands it
+  k -n xfsc-orce-dev exec orce -c curl -- sh -c 'exec curl -s --rate 2/m -w "$2" -o /dev/null "$1" -o /dev/null "$1" 2>&1' sh "http://$edge:443/" "$uses" >"$work/held-edge.txt" 2>/dev/null &
   held=$!
   sleep 3
   passes "from the check to the installed policy" apply edge
   wait "$held" || true
-  expect "a connection from ORCE to zone B's entry opened before the policy, used after it (limit)" "200 new=1,200 new=0" "$(paste -sd, "$work/held-edge.txt")"
+  expect "a connection from ORCE to zone B's entry opened before the policy: still answered after it, AN ISOLATION FAILURE UNTIL ORCE RESTARTS" "200 exit=0 new=1,200 exit=0 new=0" "$(used_as "$work/held-edge.txt")"
   matrix_in 1
   expect "from ORCE's own container, node -> zone B's entry" timeout "$(from_orce "$edge")"
+  expect "control, ORCE's pod reaches the stand-in for TRAIN's public entry, with zone B's entry refused" "trust-list 200" "$(reads_trust_list)"
   expect "from ORCE's own container, node -> runner" connect "$(from_orce "$runner")"
   quietly "again, on what is there already" apply edge
   k -n xfsc-orce-dev label pod orce role=hostendpoint >/dev/null; settle
@@ -729,19 +868,23 @@ POLICY
 
   echo "== the runner, refused to every pod but ORCE's"
   # One connection of another workload, opened before the policy, used after it, and again after the runner restarted.
-  k -n apps exec other -- curl -sk --rate 2/m --connect-timeout 4 -w '%{http_code} new=%{num_connects}\n' \
-    -o /dev/null "https://$runner/" -o /dev/null "https://$runner/" -o /dev/null "https://$runner/" >"$work/held.txt" 2>/dev/null &
+  # shellcheck disable=SC2016  # the pod's shell expands it
+  k -n apps exec other -- sh -c 'exec curl -sk --rate 2/m --connect-timeout 4 -w "$2" \
+    -o /dev/null "$1" -o /dev/null "$1" -o /dev/null "$1" 2>&1' sh "https://$runner/" "$uses" >"$work/held.txt" 2>/dev/null &
   held=$!
   since=$SECONDS
   sleep 2
   passes "from the check to the installed tier and policy" apply runner
   [ $((SECONDS - since)) -lt 28 ] || bad "the apply took longer than the pause of the held connection, which proves nothing then"
   while [ $((SECONDS - since)) -lt 40 ]; do sleep 1; done
+  packets="$(denied ztd-egress.runner "$worker" "$runner")"
   docker restart ztd-re-runner >/dev/null
   [ "$(address ztd-re-runner)" = "$runner" ] || die "the runner came back at another address"
   wait "$held" || true
-  expect "a connection of another workload opened before the policy: used after it (limit), then, the runner restarted" \
-    "404 new=1,404 new=0,000" "$(paste -sd, "$work/held.txt" | sed 's/,000 new=[0-9]*$/,000/')"
+  expect "a connection of another workload opened before the policy: still answered after it, AN ISOLATION FAILURE UNTIL THE RUNNER RESTARTS; after that, a connect timeout" \
+    "404 exit=0 new=1,404 exit=0 new=0,000 exit=28" "$(used_as "$work/held.txt")"
+  if [ "$(denied ztd-egress.runner "$worker" "$runner")" -gt "$packets" ]; then good "the same: the deny rule of ztd-egress.runner for the runner counted its packets, the only ones on that node"
+  else bad "the same: the deny rule of ztd-egress.runner for the runner counted nothing on that node"; fi
   matrix_in 2
   echo "== the reset calls: ORCE's reach both services, nobody else's reach either"
   reset_allowed "ORCE" xfsc-orce-dev orce
@@ -786,6 +929,10 @@ POLICY
   settle
   matrix_in 4
   reset_allowed "other workload" apps other
+
+  echo "== connections opened before the runner part, on each node"
+  held_connections
+  quietly "after the connections" withdraw runner
 
   echo "== writes that fail, and parts left half done; three pods keep trying all the while"
   watch other apps other "http://$other:443/"
@@ -872,7 +1019,7 @@ POLICY
   settle
   expect "without the nodes of zone A given: other workload -> runner's NodePort there (limit)" open "$(connect apps other "http://$znode:$node_port/")"
   expect "the other ORCE -> runner" open "$(connect ztd-orce orce "https://$runner/")"
-  reset_refused "the first ORCE" xfsc-orce-dev orce ztd-egress.runner
+  APPROVED=ztd-orce reset_refused "the first ORCE" xfsc-orce-dev orce ztd-egress.runner
   expect "the first ORCE -> zone B's entry" refused "$(connect xfsc-orce-dev orce "http://$edge:443/")"
   quietly "beside a runner part made for the other ORCE" check-installed edge
   quietly "at the end" withdraw runner
