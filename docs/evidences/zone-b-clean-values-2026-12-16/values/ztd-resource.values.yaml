@@ -1,0 +1,57 @@
+egressHttps:
+  dns:
+    namespace: kube-system
+    podSelector:
+      k8s-app: kube-dns
+    ports:
+    - 8053
+  hosts:
+  - api.github.com
+env:
+  PROTECTED_RESOURCE_ADAPTER_MODE: cloud-api
+  PROTECTED_RESOURCE_ADDRESS: :8080
+  PROTECTED_RESOURCE_AUDIENCE: https://resource.facis.invalid
+  PROTECTED_RESOURCE_CLOUD_TOKEN_FILE: /var/run/cloud-api/token
+  PROTECTED_RESOURCE_JWKS_URL: http://ztd-connector:8080/.well-known/jwks.json
+  PROTECTED_RESOURCE_MODE: token
+  PROTECTED_RESOURCE_PUBLIC_BASE_URL: http://ztd-guard:8080
+  PROTECTED_RESOURCE_TOKEN_ISSUER: https://connector.m3.invalid
+identity:
+  spireManagedIdentity: true
+image:
+  digest: sha256:71f274f0d978df1668e460e829eaa18be16674fa1bc4d439e1ebabaa9dab9dca
+  repository: ghcr.io/fune5tiatlas/facis-zero-trust-demonstrator/protected-resource
+name: ztd-protected-resource
+networkPolicy:
+  egress:
+  - ports:
+    - port: 8080
+      protocol: TCP
+    to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: ztd-connector
+  - ports:
+    - port: 15012
+      protocol: TCP
+    to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: istio-system
+      podSelector:
+        matchLabels:
+          app: istiod
+  ingressFrom:
+  - podSelector:
+      matchLabels:
+        app.kubernetes.io/name: ztd-guard
+nodeSelector: {}
+podAnnotations:
+  sidecar.istio.io/nativeSidecar: "true"
+secretMounts:
+- mountPath: /var/run/cloud-api
+  name: cloud-api
+  secretName: protected-resource-cloud-api
+serviceAccount:
+  create: true
+  name: ztd-protected-resource

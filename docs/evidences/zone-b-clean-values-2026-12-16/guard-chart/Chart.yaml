@@ -1,0 +1,6 @@
+apiVersion: v2
+appVersion: 0.1.0
+description: Namespace-local M3 Envoy guard and deny-default IF-05 evaluator.
+name: guard
+type: application
+version: 0.1.0

@@ -1,0 +1,571 @@
+---
+# Source: guard/templates/policies.yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ztd-guard-guard-path
+  namespace: ztd-m3-b
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: ztd-guard
+  policyTypes:
+  - Ingress
+  - Egress
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: ztd-participant
+    ports:
+    - protocol: TCP
+      port: 8080
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+    ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+    - protocol: UDP
+      port: 8053
+    - protocol: TCP
+      port: 8053
+  - to:
+    - podSelector:
+        matchExpressions:
+        - key: app.kubernetes.io/name
+          operator: In
+          values:
+          - ztd-policy-evaluator
+          - ztd-token-store
+          - ztd-connector
+    ports:
+    - protocol: TCP
+      port: 8080
+  - to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: ztd-protected-resource
+    ports:
+    - protocol: TCP
+      port: 8080
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: istio-system
+      podSelector:
+        matchLabels:
+          app: istiod
+    ports:
+    - protocol: TCP
+      port: 15012
+
+---
+# Source: guard/templates/policies.yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ztd-policy-evaluator-guard-path
+  namespace: ztd-m3-b
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: ztd-policy-evaluator
+  policyTypes:
+  - Ingress
+  - Egress
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: ztd-guard
+    ports:
+    - protocol: TCP
+      port: 8080
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+    ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+    - protocol: UDP
+      port: 8053
+    - protocol: TCP
+      port: 8053
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: istio-system
+      podSelector:
+        matchLabels:
+          app: istiod
+    ports:
+    - protocol: TCP
+      port: 15012
+
+---
+# Source: guard/templates/policies.yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ztd-protected-resource-guard-path
+  namespace: ztd-m3-b
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: ztd-protected-resource
+  policyTypes:
+  - Ingress
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: ztd-guard
+    ports:
+    - protocol: TCP
+      port: 8080
+
+---
+# Source: guard/templates/workloads.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ztd-guard
+  namespace: ztd-m3-b
+automountServiceAccountToken: false
+
+---
+# Source: guard/templates/workloads.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ztd-policy-evaluator
+  namespace: ztd-m3-b
+automountServiceAccountToken: false
+
+---
+# Source: guard/templates/config.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ztd-guard-config
+  namespace: ztd-m3-b
+data:
+  config.json: '{"allowed_callers":["spiffe://zone-b.trust.facis.cloud/ns/ztd-m3-b/sa/ztd-participant"],"inbound_audience":"https://guard.facis.invalid","issuer":"https://connector.m3.invalid","jwks_url":"http://ztd-connector:8080/.well-known/jwks.json","peer_zone":"zone-b","policy_url":"http://ztd-policy-evaluator:8080","published_base_url":"http://ztd-guard:8080","scope_tenants":{"report:read":"report-read","report:summary":"report-summary"},"store_url":"http://ztd-token-store:8080","upstream_audience":"https://resource.facis.invalid"}'
+  envoy.yaml: "admin:\n  address:\n    socket_address: {address: 127.0.0.1, port_value: 9901}\nstatic_resources:\n  listeners:\n    - name: guarded\n      address:\n        socket_address: {address: 0.0.0.0, port_value: 8080}\n      filter_chains:\n        - filters:\n            - name: envoy.filters.network.http_connection_manager\n              typed_config:\n                \"@type\": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager\n                stat_prefix: guarded\n                use_remote_address: true\n                # Preserve only the trusted sidecar's XFCC for the local hook. The hook removes it upstream.\n                forward_client_cert_details: ALWAYS_FORWARD_ONLY\n                route_config:\n                  name: protected\n                  virtual_hosts:\n                    - name: protected\n                      domains: [\"ztd-guard:8080\"]\n                      routes:\n                        - match: {path: /demo}\n                          route:\n                            cluster: resource\n                            timeout: 15s\n                            host_rewrite_literal: \"ztd-protected-resource.ztd-m3-b.svc.cluster.local\"\n                http_filters:\n                  - name: envoy.filters.http.ext_authz\n                    typed_config:\n                      \"@type\": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz\n                      transport_api_version: V3\n                      failure_mode_allow: false\n                      status_on_error: {code: ServiceUnavailable}\n                      grpc_service:\n                        envoy_grpc: {cluster_name: hook}\n                        timeout: 9s\n                  - name: envoy.filters.http.router\n                    typed_config:\n                      \"@type\": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router\n                      suppress_envoy_headers: true\n  clusters:\n    - name: resource\n      type: STRICT_DNS\n      connect_timeout: 1s\n      load_assignment:\n        cluster_name: resource\n        endpoints:\n          - lb_endpoints:\n              - endpoint:\n                  address:\n                    socket_address: {address: ztd-protected-resource, port_value: 8080}\n    - name: hook\n      type: STATIC\n      connect_timeout: 1s\n      typed_extension_protocol_options:\n        envoy.extensions.upstreams.http.v3.HttpProtocolOptions:\n          \"@type\": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions\n          explicit_http_config:\n            http2_protocol_options: {}\n      load_assignment:\n        cluster_name: hook\n        endpoints:\n          - lb_endpoints:\n              - endpoint:\n                  address:\n                    socket_address: {address: 127.0.0.1, port_value: 50051}\n"
+
+---
+# Source: guard/templates/config.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ztd-policy-config
+  namespace: ztd-m3-b
+data:
+  config.json: '{"audience":"https://guard.facis.invalid","guard_callers":["spiffe://zone-b.trust.facis.cloud/ns/ztd-m3-b/sa/ztd-guard"],"host":"ztd-guard:8080","participant_callers":["spiffe://zone-b.trust.facis.cloud/ns/ztd-m3-b/sa/ztd-participant"],"revision":"m3-v1","scope_tenants":{"report:read":"report-read","report:summary":"report-summary"}}'
+
+---
+# Source: guard/templates/workloads.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: ztd-guard
+  namespace: ztd-m3-b
+spec:
+  selector:
+    app.kubernetes.io/name: ztd-guard
+  ports:
+  - name: http
+    port: 8080
+    targetPort: 8080
+
+---
+# Source: guard/templates/workloads.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: ztd-policy-evaluator
+  namespace: ztd-m3-b
+spec:
+  selector:
+    app.kubernetes.io/name: ztd-policy-evaluator
+  ports:
+  - name: http
+    port: 8080
+    targetPort: 8080
+
+---
+# Source: guard/templates/workloads.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ztd-guard
+  namespace: ztd-m3-b
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ztd-guard
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ztd-guard
+        app.kubernetes.io/part-of: facis-zero-trust-demonstrator
+        spiffe.io/spire-managed-identity: 'true'
+      annotations:
+        sidecar.istio.io/nativeSidecar: 'true'
+    spec:
+      serviceAccountName: ztd-guard
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: guard
+        image: ghcr.io/fune5tiatlas/facis-zero-trust-demonstrator/guard@sha256:038c3d47ae055bf765a360ef93a11c6ec2f3d3aa1908d7dc0259a52459906360
+        args:
+        - --config=/etc/runtime/config.json
+        volumeMounts:
+        - name: config
+          mountPath: /etc/runtime
+          readOnly: true
+        ports:
+        - name: ops
+          containerPort: 9090
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: ops
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: ops
+        resources:
+          limits:
+            memory: 256Mi
+          requests:
+            cpu: 50m
+            memory: 64Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+      - name: envoy
+        image: ghcr.io/fune5tiatlas/facis-zero-trust-demonstrator/envoy-runtime@sha256:0cd70a69172bb144ba70ed7cad61f3f5172f971c5e130ef48116e60e5fa815c1
+        args:
+        - -c
+        - /etc/runtime/envoy.yaml
+        - --log-level
+        - warning
+        - --concurrency
+        - '2'
+        volumeMounts:
+        - name: config
+          mountPath: /etc/runtime
+          readOnly: true
+        - name: tmp
+          mountPath: /tmp
+        ports:
+        - name: http
+          containerPort: 8080
+        readinessProbe:
+          tcpSocket:
+            port: http
+        resources:
+          limits:
+            memory: 256Mi
+          requests:
+            cpu: 50m
+            memory: 64Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+      volumes:
+      - name: config
+        configMap:
+          name: ztd-guard-config
+      - name: tmp
+        emptyDir:
+          sizeLimit: 32Mi
+
+---
+# Source: guard/templates/workloads.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ztd-policy-evaluator
+  namespace: ztd-m3-b
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ztd-policy-evaluator
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ztd-policy-evaluator
+        app.kubernetes.io/part-of: facis-zero-trust-demonstrator
+        spiffe.io/spire-managed-identity: 'true'
+      annotations:
+        sidecar.istio.io/nativeSidecar: 'true'
+    spec:
+      serviceAccountName: ztd-policy-evaluator
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: policy-evaluator
+        image: ghcr.io/fune5tiatlas/facis-zero-trust-demonstrator/policy-evaluator@sha256:30519d3e87349b5756a4da6f451028296cd07c7f0a303df4614fa78c0d40b1b1
+        args:
+        - --config=/etc/runtime/config.json
+        volumeMounts:
+        - name: config
+          mountPath: /etc/runtime
+          readOnly: true
+        ports:
+        - name: ops
+          containerPort: 8080
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: ops
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: ops
+        resources:
+          limits:
+            memory: 256Mi
+          requests:
+            cpu: 50m
+            memory: 64Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+      volumes:
+      - name: config
+        configMap:
+          name: ztd-policy-config
+      - name: tmp
+        emptyDir:
+          sizeLimit: 32Mi
+
+---
+# Source: guard/templates/policies.yaml
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: ztd-guard-caller
+  namespace: ztd-m3-b
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ztd-guard
+  action: ALLOW
+  rules:
+  - from:
+    - source:
+        principals:
+        - zone-b.trust.facis.cloud/ns/ztd-m3-b/sa/ztd-participant
+    to:
+    - operation:
+        ports:
+        - '8080'
+        methods:
+        - POST
+        paths:
+        - /demo
+
+---
+# Source: guard/templates/policies.yaml
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: ztd-policy-evaluator-caller
+  namespace: ztd-m3-b
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ztd-policy-evaluator
+  action: ALLOW
+  rules:
+  - from:
+    - source:
+        principals:
+        - zone-b.trust.facis.cloud/ns/ztd-m3-b/sa/ztd-guard
+    to:
+    - operation:
+        ports:
+        - '8080'
+        methods:
+        - POST
+        paths:
+        - /decision
+
+---
+# Source: guard/templates/policies.yaml
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: ztd-protected-resource-caller
+  namespace: ztd-m3-b
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ztd-protected-resource
+  action: ALLOW
+  rules:
+  - from:
+    - source:
+        principals:
+        - zone-b.trust.facis.cloud/ns/ztd-m3-b/sa/ztd-guard
+    to:
+    - operation:
+        ports:
+        - '8080'
+        methods:
+        - POST
+        paths:
+        - /demo
+
+---
+# Source: generated-by-postrender-17.yaml
+apiVersion: networking.istio.io/v1alpha3
+kind: EnvoyFilter
+metadata:
+  name: ztd-guard-caller-identity
+  namespace: ztd-m3-b
+spec:
+  workloadSelector:
+    labels:
+      app.kubernetes.io/name: ztd-guard
+  configPatches:
+  - applyTo: NETWORK_FILTER
+    match:
+      context: SIDECAR_INBOUND
+      listener:
+        filterChain:
+          filter:
+            name: envoy.filters.network.http_connection_manager
+    patch:
+      operation: MERGE
+      value:
+        name: envoy.filters.network.http_connection_manager
+        typed_config:
+          '@type': type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+          forward_client_cert_details: SANITIZE_SET
+          set_current_client_cert_details:
+            uri: true
+            cert: false
+            chain: false
+            subject: false
+            dns: false
+
+---
+# Source: generated-by-postrender-18.yaml
+apiVersion: networking.istio.io/v1alpha3
+kind: EnvoyFilter
+metadata:
+  name: ztd-policy-evaluator-caller-identity
+  namespace: ztd-m3-b
+spec:
+  workloadSelector:
+    labels:
+      app.kubernetes.io/name: ztd-policy-evaluator
+  configPatches:
+  - applyTo: NETWORK_FILTER
+    match:
+      context: SIDECAR_INBOUND
+      listener:
+        filterChain:
+          filter:
+            name: envoy.filters.network.http_connection_manager
+    patch:
+      operation: MERGE
+      value:
+        name: envoy.filters.network.http_connection_manager
+        typed_config:
+          '@type': type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+          forward_client_cert_details: SANITIZE_SET
+          set_current_client_cert_details:
+            uri: true
+            cert: false
+            chain: false
+            subject: false
+            dns: false
+
+---
+# Source: guard/templates/policies.yaml
+apiVersion: security.istio.io/v1
+kind: PeerAuthentication
+metadata:
+  name: ztd-guard-strict
+  namespace: ztd-m3-b
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ztd-guard
+  mtls:
+    mode: STRICT
+
+---
+# Source: guard/templates/policies.yaml
+apiVersion: security.istio.io/v1
+kind: PeerAuthentication
+metadata:
+  name: ztd-policy-evaluator-strict
+  namespace: ztd-m3-b
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ztd-policy-evaluator
+  mtls:
+    mode: STRICT
+
+---
+# Source: guard/templates/policies.yaml
+apiVersion: security.istio.io/v1
+kind: PeerAuthentication
+metadata:
+  name: ztd-protected-resource-strict
+  namespace: ztd-m3-b
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ztd-protected-resource
+  mtls:
+    mode: STRICT
+

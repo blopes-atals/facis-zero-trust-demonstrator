@@ -1,0 +1,16 @@
+image:
+  digest: sha256:2f4c63bae7a5b3ece12c315e3bd49a90f7eae15e791227b973ebadb024f8eb51
+  repository: ghcr.io/fune5tiatlas/facis-zero-trust-demonstrator/envoy-runtime
+ingress:
+  enabled: true
+  service:
+    port: 443
+    type: LoadBalancer
+  sourceRanges:
+  - 0.0.0.0/0
+  tlsSecret: ztd-edge-tls
+  upstream:
+    name: ztd-participant
+    port: 8080
+name: ztd-edge
+nodeSelector: {}

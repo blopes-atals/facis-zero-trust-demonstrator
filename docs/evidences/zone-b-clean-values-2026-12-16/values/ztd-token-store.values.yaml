@@ -1,0 +1,75 @@
+database:
+  existingSecret: ztd-requester-db
+image:
+  digest: sha256:037c6361ee3e5564556449a6fa5dbd92bd2bda9ce096266b1034d1dbb399085c
+  repository: ghcr.io/fune5tiatlas/facis-zero-trust-demonstrator/token-store
+networkPolicy:
+  egress:
+  - ports:
+    - port: 5432
+      protocol: TCP
+    to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: ztd-postgres
+  - ports:
+    - port: 8080
+      protocol: TCP
+    to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: ztd-connector
+  - ports:
+    - port: 8200
+      protocol: TCP
+    to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ztd-mgmt
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/instance: ztd-openbao
+          app.kubernetes.io/name: openbao
+          component: server
+  - ports:
+    - port: 15012
+      protocol: TCP
+    to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: istio-system
+      podSelector:
+        matchLabels:
+          app: istiod
+  enabled: true
+  ingressFrom:
+  - podSelector:
+      matchLabels:
+        app.kubernetes.io/name: ztd-guard
+  schemaEgress:
+  - ports:
+    - port: 5432
+      protocol: TCP
+    to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: ztd-postgres
+nodeSelector: {}
+openbao:
+  address: http://ztd-openbao.ztd-mgmt.svc:8200
+  auth:
+    method: kubernetes
+    role: ztd-m3-token-store
+podAnnotations:
+  sidecar.istio.io/nativeSidecar: "true"
+runtime:
+  credentialKeys:
+  - fixture.pem
+  - store-client-secret
+  credentialsSecret: ztd-token-store-credentials
+  enabled: true
+  existingConfigMap: ztd-token-store-acquisition
+  replayCallers:
+  - spiffe://zone-b.trust.facis.cloud/ns/ztd-m3-b/sa/ztd-guard
+schema:
+  dropOnUninstall: true

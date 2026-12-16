@@ -1,0 +1,183 @@
+### 20261216T2104Z
+== ztd-resource: helm upgrade --dry-run=server 
+  Deployment/ztd-protected-resource /spec/template/spec/nodeSelector/kubernetes.io/hostname: '<node>-rspf6' -> '<absent>'
+  objects stored=7 new=7, differences=1
+   server-side apply, dry run, field manager helm
+  objects=7 generation and UID compared, differences=0
+== ztd-participant: helm upgrade --dry-run=server 
+  Deployment/ztd-participant /spec/template/spec/nodeSelector/kubernetes.io/hostname: '<node>-rspf6' -> '<absent>'
+  objects stored=4 new=4, differences=1
+   server-side apply, dry run, field manager helm
+  objects=4 generation and UID compared, differences=0
+== ztd-connector: helm upgrade --dry-run=server 
+  Deployment/ztd-connector /spec/template/spec/nodeSelector/kubernetes.io/hostname: '<node>-rspf6' -> '<absent>'
+  objects stored=5 new=5, differences=1
+   server-side apply, dry run, field manager helm
+  objects=5 generation and UID compared, differences=0
+== ztd-guard: helm upgrade --dry-run=server 
+  Deployment/ztd-guard /spec/template/spec/nodeSelector/kubernetes.io/hostname: '<node>-rspf6' -> '<absent>'
+  Deployment/ztd-policy-evaluator /spec/template/spec/nodeSelector/kubernetes.io/hostname: '<node>-rspf6' -> '<absent>'
+  objects stored=19 new=19, differences=2
+   server-side apply, dry run, field manager helm
+  objects=19 generation and UID compared, differences=0
+== ztd-token-store: helm upgrade --dry-run=server --no-hooks
+  Deployment/ztd-token-store /spec/template/spec/nodeSelector/kubernetes.io/hostname: '<node>-rspf6' -> '<absent>'
+  Job/ztd-token-store-drop /spec/template/spec/nodeSelector/kubernetes.io/hostname: '<node>-rspf6' -> '<absent>'
+  Job/ztd-token-store-migrate /spec/template/spec/nodeSelector/kubernetes.io/hostname: '<node>-rspf6' -> '<absent>'
+  objects stored=9 new=9, differences=3
+   server-side apply, dry run, field manager helm
+  objects=5 generation and UID compared, differences=0
+== ztd-edge: helm upgrade --dry-run=server 
+  Deployment/ztd-edge /spec/template/spec/nodeSelector/kubernetes.io/hostname: '<node>-rspf6' -> '<absent>'
+  objects stored=8 new=8, differences=1
+   server-side apply, dry run, field manager helm
+  objects=8 generation and UID compared, differences=0
+ALL SIX PASS
+
+### 20261216T2108Z
+== ztd-resource: helm upgrade --dry-run=server 
+  Deployment/ztd-protected-resource /spec/template/spec/nodeSelector/kubernetes.io/hostname: '<node>-rspf6' -> '<absent>'
+  objects stored=7 new=7, differences=1
+   kubectl apply --server-side --field-manager=helm --dry-run=server
+STOP: ztd-resource: the server refused an object
+ADM-PROVIDER-DOWN: verification did not finish within 1s
+
+### 20261216T211136Z
+== ztd-resource: helm upgrade --dry-run=server 
+  Deployment/ztd-protected-resource /spec/template/spec/nodeSelector/kubernetes.io/hostname: '<node>-rspf6' -> '<absent>'
+  objects stored=7 new=7, differences=1
+   kubectl apply --server-side --field-manager=helm --dry-run=server
+  objects=7 generation and UID compared, differences=0
+== ztd-participant: helm upgrade --dry-run=server 
+  Deployment/ztd-participant /spec/template/spec/nodeSelector/kubernetes.io/hostname: '<node>-rspf6' -> '<absent>'
+  objects stored=4 new=4, differences=1
+   kubectl apply --server-side --field-manager=helm --dry-run=server
+STOP: ztd-participant: the server refused an object
+ADM-PROVIDER-DOWN: verification did not finish within 1s
+
+### 20261216T211210Z
+== ztd-resource: helm upgrade --dry-run=server 
+  Deployment/ztd-protected-resource /spec/template/spec/nodeSelector/kubernetes.io/hostname: '<node>-rspf6' -> '<absent>'
+  objects stored=7 new=7, differences=1
+   kubectl apply --server-side --field-manager=helm --dry-run=server
+  objects=7 generation and UID compared, differences=0
+== ztd-participant: helm upgrade --dry-run=server 
+  Deployment/ztd-participant /spec/template/spec/nodeSelector/kubernetes.io/hostname: '<node>-rspf6' -> '<absent>'
+  objects stored=4 new=4, differences=1
+   kubectl apply --server-side --field-manager=helm --dry-run=server
+  objects=4 generation and UID compared, differences=0
+== ztd-connector: helm upgrade --dry-run=server 
+  Deployment/ztd-connector /spec/template/spec/nodeSelector/kubernetes.io/hostname: '<node>-rspf6' -> '<absent>'
+  objects stored=5 new=5, differences=1
+   kubectl apply --server-side --field-manager=helm --dry-run=server
+  objects=5 generation and UID compared, differences=0
+== ztd-guard: helm upgrade --dry-run=server 
+  Deployment/ztd-guard /spec/template/spec/nodeSelector/kubernetes.io/hostname: '<node>-rspf6' -> '<absent>'
+  Deployment/ztd-policy-evaluator /spec/template/spec/nodeSelector/kubernetes.io/hostname: '<node>-rspf6' -> '<absent>'
+  objects stored=19 new=19, differences=2
+   kubectl apply --server-side --field-manager=helm --dry-run=server
+STOP: ztd-guard: the server refused an object
+ADM-PROVIDER-DOWN: verification did not finish within 1s
+ADM-PROVIDER-DOWN: verification did not finish within 1s
+
+### 20261216T211248Z
+== ztd-resource: helm upgrade --dry-run=server 
+  Deployment/ztd-protected-resource /spec/template/spec/nodeSelector/kubernetes.io/hostname: '<node>-rspf6' -> '<absent>'
+  objects stored=7 new=7, differences=1
+   kubectl apply --server-side --field-manager=helm --dry-run=server
+  objects=7 generation and UID compared, differences=0
+== ztd-participant: helm upgrade --dry-run=server 
+  Deployment/ztd-participant /spec/template/spec/nodeSelector/kubernetes.io/hostname: '<node>-rspf6' -> '<absent>'
+  objects stored=4 new=4, differences=1
+   kubectl apply --server-side --field-manager=helm --dry-run=server
+  objects=4 generation and UID compared, differences=0
+== ztd-connector: helm upgrade --dry-run=server 
+  Deployment/ztd-connector /spec/template/spec/nodeSelector/kubernetes.io/hostname: '<node>-rspf6' -> '<absent>'
+  objects stored=5 new=5, differences=1
+   kubectl apply --server-side --field-manager=helm --dry-run=server
+  objects=5 generation and UID compared, differences=0
+== ztd-guard: helm upgrade --dry-run=server 
+  Deployment/ztd-guard /spec/template/spec/nodeSelector/kubernetes.io/hostname: '<node>-rspf6' -> '<absent>'
+  Deployment/ztd-policy-evaluator /spec/template/spec/nodeSelector/kubernetes.io/hostname: '<node>-rspf6' -> '<absent>'
+  objects stored=19 new=19, differences=2
+   kubectl apply --server-side --field-manager=helm --dry-run=server
+  objects=19 generation and UID compared, differences=0
+== ztd-token-store: helm upgrade --dry-run=server --no-hooks
+  Deployment/ztd-token-store /spec/template/spec/nodeSelector/kubernetes.io/hostname: '<node>-rspf6' -> '<absent>'
+  Job/ztd-token-store-drop /spec/template/spec/nodeSelector/kubernetes.io/hostname: '<node>-rspf6' -> '<absent>'
+  Job/ztd-token-store-migrate /spec/template/spec/nodeSelector/kubernetes.io/hostname: '<node>-rspf6' -> '<absent>'
+  objects stored=9 new=9, differences=3
+   kubectl apply --server-side --field-manager=helm --dry-run=server
+STOP: ztd-token-store: the server refused an object
+ADM-PROVIDER-DOWN: verification did not finish within 1s
+
+### 20261216T211349Z-ztd-token-store
+== ztd-token-store: helm upgrade --dry-run=server --no-hooks
+  Deployment/ztd-token-store /spec/template/spec/nodeSelector/kubernetes.io/hostname: '<node>-rspf6' -> '<absent>'
+  Job/ztd-token-store-drop /spec/template/spec/nodeSelector/kubernetes.io/hostname: '<node>-rspf6' -> '<absent>'
+  Job/ztd-token-store-migrate /spec/template/spec/nodeSelector/kubernetes.io/hostname: '<node>-rspf6' -> '<absent>'
+  objects stored=9 new=9, differences=3
+   kubectl apply --server-side --field-manager=helm --dry-run=server
+  objects=5 generation and UID compared, differences=0
+RESULT: PASS, 1 release(s)
+
+### 20261216T211355Z-ztd-token-store
+== ztd-token-store: helm upgrade --dry-run=server --no-hooks
+  Deployment/ztd-token-store /spec/template/spec/nodeSelector/kubernetes.io/hostname: '<node>-rspf6' -> '<absent>'
+  Job/ztd-token-store-drop /spec/template/spec/nodeSelector/kubernetes.io/hostname: '<node>-rspf6' -> '<absent>'
+  Job/ztd-token-store-migrate /spec/template/spec/nodeSelector/kubernetes.io/hostname: '<node>-rspf6' -> '<absent>'
+  objects stored=9 new=9, differences=3
+   kubectl apply --server-side --field-manager=helm --dry-run=server
+  objects=5 generation and UID compared, differences=0
+RESULT: PASS, 1 release(s)
+
+### 20261216T211402Z-ztd-token-store
+== ztd-token-store: helm upgrade --dry-run=server --no-hooks
+  Deployment/ztd-token-store /spec/template/spec/nodeSelector/kubernetes.io/hostname: '<node>-rspf6' -> '<absent>'
+  Job/ztd-token-store-drop /spec/template/spec/nodeSelector/kubernetes.io/hostname: '<node>-rspf6' -> '<absent>'
+  Job/ztd-token-store-migrate /spec/template/spec/nodeSelector/kubernetes.io/hostname: '<node>-rspf6' -> '<absent>'
+  objects stored=9 new=9, differences=3
+   kubectl apply --server-side --field-manager=helm --dry-run=server
+  objects=5 generation and UID compared, differences=0
+RESULT: PASS, 1 release(s)
+
+### 20261216T211404Z-ztd-edge
+== ztd-edge: helm upgrade --dry-run=server 
+  Deployment/ztd-edge /spec/template/spec/nodeSelector/kubernetes.io/hostname: '<node>-rspf6' -> '<absent>'
+  objects stored=8 new=8, differences=1
+   kubectl apply --server-side --field-manager=helm --dry-run=server
+  objects=8 generation and UID compared, differences=0
+RESULT: PASS, 1 release(s)
+
+### 20261216T211411Z-ztd-edge
+== ztd-edge: helm upgrade --dry-run=server 
+  Deployment/ztd-edge /spec/template/spec/nodeSelector/kubernetes.io/hostname: '<node>-rspf6' -> '<absent>'
+  objects stored=8 new=8, differences=1
+   kubectl apply --server-side --field-manager=helm --dry-run=server
+STOP: ztd-edge: the server refused an object
+ADM-PROVIDER-DOWN: verification did not finish within 1s
+
+### 20261216T211418Z-ztd-edge
+== ztd-edge: helm upgrade --dry-run=server 
+  Deployment/ztd-edge /spec/template/spec/nodeSelector/kubernetes.io/hostname: '<node>-rspf6' -> '<absent>'
+  objects stored=8 new=8, differences=1
+   kubectl apply --server-side --field-manager=helm --dry-run=server
+  objects=8 generation and UID compared, differences=0
+RESULT: PASS, 1 release(s)
+
+### 20261216T211425Z-ztd-edge
+== ztd-edge: helm upgrade --dry-run=server 
+  Deployment/ztd-edge /spec/template/spec/nodeSelector/kubernetes.io/hostname: '<node>-rspf6' -> '<absent>'
+  objects stored=8 new=8, differences=1
+   kubectl apply --server-side --field-manager=helm --dry-run=server
+  objects=8 generation and UID compared, differences=0
+RESULT: PASS, 1 release(s)
+
+### 20261216T211432Z-ztd-edge
+== ztd-edge: helm upgrade --dry-run=server 
+  Deployment/ztd-edge /spec/template/spec/nodeSelector/kubernetes.io/hostname: '<node>-rspf6' -> '<absent>'
+  objects stored=8 new=8, differences=1
+   kubectl apply --server-side --field-manager=helm --dry-run=server
+  objects=8 generation and UID compared, differences=0
+RESULT: PASS, 1 release(s)
+

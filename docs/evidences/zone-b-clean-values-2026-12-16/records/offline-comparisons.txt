@@ -1,0 +1,21 @@
+# Values: stored against new
+ztd-resource raw values: /nodeSelector: <absent> -> {}, /nodeSelector/kubernetes.io/hostname: <node>-rspf6 -> <absent>
+ztd-resource computed values: /nodeSelector: <absent> -> {}, /nodeSelector/kubernetes.io/hostname: <node>-rspf6 -> <absent>
+ztd-participant raw values: /nodeSelector: <absent> -> {}, /nodeSelector/kubernetes.io/hostname: <node>-rspf6 -> <absent>
+ztd-participant computed values: /nodeSelector: <absent> -> {}, /nodeSelector/kubernetes.io/hostname: <node>-rspf6 -> <absent>
+ztd-connector raw values: /nodeSelector: <absent> -> {}, /nodeSelector/kubernetes.io/hostname: <node>-rspf6 -> <absent>
+ztd-connector computed values: /nodeSelector: <absent> -> {}, /nodeSelector/kubernetes.io/hostname: <node>-rspf6 -> <absent>
+ztd-guard raw values: /nodeSelector: <absent> -> {}, /nodeSelector/kubernetes.io/hostname: <node>-rspf6 -> <absent>
+ztd-guard computed values: /nodeSelector: <absent> -> {}, /nodeSelector/kubernetes.io/hostname: <node>-rspf6 -> <absent>
+ztd-token-store raw values: /nodeSelector: <absent> -> {}, /nodeSelector/kubernetes.io/hostname: <node>-rspf6 -> <absent>
+ztd-token-store computed values: /nodeSelector: <absent> -> {}, /nodeSelector/kubernetes.io/hostname: <node>-rspf6 -> <absent>
+ztd-edge raw values: /nodeSelector: <absent> -> {}, /nodeSelector/kubernetes.io/hostname: <node>-rspf6 -> <absent>
+ztd-edge computed values: /nodeSelector: <absent> -> {}, /nodeSelector/kubernetes.io/hostname: <node>-rspf6 -> <absent>
+
+# Control: the stored chart with the stored values, against the stored manifest and hooks
+ztd-resource  objects stored=7 new=7, differences=0
+ztd-participant  objects stored=4 new=4, differences=0
+ztd-connector  objects stored=5 new=5, differences=0
+ztd-guard  objects stored=19 new=19, differences=0
+ztd-token-store  objects stored=9 new=9, differences=0
+ztd-edge  objects stored=8 new=8, differences=0

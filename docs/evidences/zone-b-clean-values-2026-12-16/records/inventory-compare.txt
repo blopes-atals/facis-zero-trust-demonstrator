@@ -1,0 +1,4 @@
+ok   NetworkPolicy ztd-token-store-schema hook object, same UID
+ok   ServiceAccount ztd-token-store-schema hook object, same UID
+objects before=95 after=95 same UID=95
+RESULT: PASS

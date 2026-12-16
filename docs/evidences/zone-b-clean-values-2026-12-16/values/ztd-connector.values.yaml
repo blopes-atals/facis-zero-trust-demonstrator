@@ -1,0 +1,77 @@
+credentials:
+  existingSecret: ztd-connector-credentials
+database:
+  existingSecret: ztd-issuer-db
+image:
+  digest: sha256:ef6ee90cdb82f4db855d5fce8327d4c9cb1e0ec1e163af7fc50bd8ff0e03c711
+  repository: ghcr.io/fune5tiatlas/facis-zero-trust-demonstrator/connector
+networkPolicy:
+  egress:
+  - ports:
+    - port: 5432
+      protocol: TCP
+    to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: ztd-postgres
+  - ports:
+    - port: 8200
+      protocol: TCP
+    to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ztd-mgmt
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/instance: ztd-openbao
+          app.kubernetes.io/name: openbao
+          component: server
+  - ports:
+    - port: 15012
+      protocol: TCP
+    to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: istio-system
+      podSelector:
+        matchLabels:
+          app: istiod
+  ingressFrom:
+  - podSelector:
+      matchLabels:
+        app.kubernetes.io/name: ztd-participant
+  - podSelector:
+      matchLabels:
+        app.kubernetes.io/name: ztd-token-store
+  - podSelector:
+      matchLabels:
+        app.kubernetes.io/name: ztd-guard
+  - podSelector:
+      matchLabels:
+        app.kubernetes.io/name: ztd-protected-resource
+nodeSelector: {}
+oauth:
+  accessTokenLifespanSeconds: 90
+  exclusiveAudiences:
+  - https://guard.facis.invalid
+  - https://resource.facis.invalid
+  issuer: https://connector.m3.invalid
+  registrarAudiences:
+  - http://ztd-connector:8080/oauth2/register
+  - https://guard.facis.invalid
+  registrarDelegableScopes:
+  - report:read
+  - report:summary
+  registrationEndpoint: http://ztd-connector:8080/oauth2/register
+openbao:
+  address: http://ztd-openbao.ztd-mgmt.svc:8200
+  auth:
+    method: kubernetes
+    role: ztd-m3-connector
+  signingKey: ztd-m3-zone-b-connector
+  signingKeyVersion: 1
+podAnnotations:
+  sidecar.istio.io/nativeSidecar: "true"
+verifiedPresentation:
+  existingConfigMap: ztd-connector-verification
+zone: b

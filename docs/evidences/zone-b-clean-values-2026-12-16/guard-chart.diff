@@ -1,0 +1,6 @@
+235,236d234
+<       nodeSelector:
+<         kubernetes.io/hostname: <node>-rspf6
+341,342d338
+<       nodeSelector:
+<         kubernetes.io/hostname: <node>-rspf6

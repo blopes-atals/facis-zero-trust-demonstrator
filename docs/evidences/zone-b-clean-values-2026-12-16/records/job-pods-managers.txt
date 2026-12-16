@@ -1,0 +1,32 @@
+== control: the OLD manifest of ztd-resource, dry run; a difference must be seen
+  Deployment/ztd-protected-resource /metadata/generation: 12 -> 13
+  Deployment/ztd-protected-resource /spec/template/spec/nodeSelector/kubernetes.io/hostname: None -> '<node>-rspf6'
+  objects=7 generation and UID compared, differences=2
+control ok: the change is detected
+== migrate Job, creation, dry run
+Job/ztd-token-store-migrate admitted; nodeSelector={} serviceAccount=ztd-token-store-schema containers=migrate@037c6361ee3e
+REFUSED rehearsal-migrate-pod: Error from server (Forbidden): error when creating "rehearsal-migrate-pod.json": admission webhook "validation.gatekeeper.sh" denied the request: [ztd-naming] ADM-NAME-INVALID: Pod name "rehearsal-migrate-pod" does not match "^ztd-[a-z0-9-]+$"
+REFUSED rehearsal-token-store-pod: Error from server (Forbidden): error when creating "rehearsal-token-store-pod.json": admission webhook "validation.gatekeeper.sh" denied the request: [ztd-naming] ADM-NAME-INVALID: Pod name "rehearsal-token-store-pod" does not match "^ztd-[a-z0-9-]+$"
+== field managers: who sets nodeSelector; spec fields of each manager other than helm
+ztd-connector	helm	Apply	2026-12-04T09:55:41Z	nodeSelector=false	
+ztd-connector	kubectl-rollout	Update	2026-12-14T15:25:21Z	nodeSelector=false	only f:kubectl.kubernetes.io/restartedAt
+ztd-edge	helm	Apply	2026-12-04T10:20:09Z	nodeSelector=false	
+ztd-edge	kubectl-create	Update	2026-10-27T16:56:20Z	nodeSelector=false	
+ztd-edge	kubectl-rollout	Update	2026-12-15T10:29:26Z	nodeSelector=false	only f:kubectl.kubernetes.io/restartedAt
+ztd-guard	helm	Apply	2026-10-27T13:41:26Z	nodeSelector=false	
+ztd-guard	kubectl-rollout	Update	2026-12-14T15:33:36Z	nodeSelector=false	only f:kubectl.kubernetes.io/restartedAt
+ztd-participant	helm	Apply	2026-12-04T09:57:42Z	nodeSelector=false	
+ztd-participant	kubectl-rollout	Update	2026-12-14T15:34:59Z	nodeSelector=false	only f:kubectl.kubernetes.io/restartedAt
+ztd-policy-evaluator	helm	Apply	2026-10-27T13:41:27Z	nodeSelector=false	
+ztd-policy-evaluator	kubectl-rollout	Update	2026-12-14T15:34:14Z	nodeSelector=false	only f:kubectl.kubernetes.io/restartedAt
+ztd-postgres	kubectl-create	Update	2026-10-27T13:31:14Z	nodeSelector=false	
+ztd-postgres	kubectl-set	Update	2026-12-04T09:54:45Z	nodeSelector=false	
+ztd-postgres	kubectl-rollout	Update	2026-12-14T15:25:05Z	nodeSelector=false	only f:kubectl.kubernetes.io/restartedAt
+ztd-protected-resource	helm	Apply	2026-12-04T09:57:10Z	nodeSelector=false	
+ztd-protected-resource	kubectl-rollout	Update	2026-12-14T15:45:32Z	nodeSelector=false	only f:kubectl.kubernetes.io/restartedAt
+ztd-token-store	helm	Apply	2026-12-04T09:56:40Z	nodeSelector=false	
+ztd-token-store	kubectl-rollout	Update	2026-12-14T15:45:42Z	nodeSelector=false	only f:kubectl.kubernetes.io/restartedAt
+Pod/ztd-token-store-migrate-dry01 admitted; nodeSelector={} nodeName=- sa=ztd-token-store-schema containers=istio-validation@7686c8cb78cf istio-proxy@7686c8cb78cf migrate@037c6361ee3e
+Pod/ztd-token-store-dry01 admitted; nodeSelector={} nodeName=- sa=ztd-token-store containers=istio-validation@7686c8cb78cf istio-proxy@7686c8cb78cf server@037c6361ee3e
+== the live token store pod
+istio-proxy@7686c8cb78cf istio-validation@7686c8cb78cf server@037c6361ee3e

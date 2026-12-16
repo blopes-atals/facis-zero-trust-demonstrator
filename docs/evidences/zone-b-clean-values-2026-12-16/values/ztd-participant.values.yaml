@@ -1,0 +1,57 @@
+env:
+  PARTICIPANT_ADAPTER_MODE: token
+  PARTICIPANT_ADDRESS: :8080
+  PARTICIPANT_AUDIENCE: https://guard.facis.invalid
+  PARTICIPANT_CONNECTOR_URL: http://ztd-connector:8080
+  PARTICIPANT_CREDENTIALS_FILE: /var/run/client/credentials.json
+  PARTICIPANT_OUTCOME_ISSUER: https://fixture.facis.invalid
+  PARTICIPANT_OUTCOME_KEY_FILE: /var/run/client/fixture.pem
+  PARTICIPANT_OUTCOME_KID: fixture-1
+  PARTICIPANT_OUTCOME_ROLE: report-reader
+  PARTICIPANT_RESOURCE_URL: http://ztd-guard:8080
+identity:
+  spireManagedIdentity: true
+image:
+  digest: sha256:7480fc44520072e2c8f24a1254e4469e5efd84a9938b91b68099e7d16e3b4b62
+  repository: ghcr.io/fune5tiatlas/facis-zero-trust-demonstrator/participant
+name: ztd-participant
+networkPolicy:
+  egress:
+  - ports:
+    - port: 8080
+      protocol: TCP
+    to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: ztd-connector
+  - ports:
+    - port: 8080
+      protocol: TCP
+    to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: ztd-guard
+  - ports:
+    - port: 15012
+      protocol: TCP
+    to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: istio-system
+      podSelector:
+        matchLabels:
+          app: istiod
+  ingressFrom:
+  - podSelector:
+      matchLabels:
+        app.kubernetes.io/name: ztd-edge
+nodeSelector: {}
+podAnnotations:
+  sidecar.istio.io/nativeSidecar: "true"
+secretMounts:
+- mountPath: /var/run/client
+  name: client
+  secretName: ztd-participant-client
+serviceAccount:
+  create: true
+  name: ztd-participant

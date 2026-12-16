@@ -1,0 +1,18 @@
+2026-12-16T21:04:32Z A->B try 1 established, mutual attestation, TLS 1.3, same binding at A and ingress-zlbnl
+2026-12-16T21:04:46Z A->B try 2 established, mutual attestation, TLS 1.3, same binding at A and ingress-zlbnl
+2026-12-16T21:05:01Z A->B try 3 established, mutual attestation, TLS 1.3, same binding at A and ingress-zlbnl
+2026-12-16T21:05:15Z A->B try 4 established, mutual attestation, TLS 1.3, same binding at A and ingress-jgc7w
+2026-12-16T21:05:29Z A->B try 5 established, mutual attestation, TLS 1.3, same binding at A and ingress-kcpp7
+2026-12-16T21:05:29Z PASS A->B 3/3 ingress pods, 5 tries
+2026-12-16T21:05:34Z POST /demo rc=0 http=200 reason=RESOURCE_REPORT_RETURNED correlation=tdr-bdd-03-c33f1f9c-99d9-4818-ba29-db71582cced1 guard=[1 allowed m3-report-read]
+2026-12-16T21:05:34Z PASS guard 200
+2026-12-16T21:09:13Z A->B try 1: same binding at zone A and ingress-zlbnl
+2026-12-16T21:09:27Z A->B try 2: same binding at zone A and ingress-kcpp7
+2026-12-16T21:09:42Z A->B try 3: same binding at zone A and ingress-kcpp7
+2026-12-16T21:09:56Z A->B try 4: same binding at zone A and ingress-kcpp7
+2026-12-16T21:10:11Z A->B try 5: same binding at zone A and ingress-zlbnl
+2026-12-16T21:10:25Z A->B try 6: same binding at zone A and ingress-zlbnl
+2026-12-16T21:10:39Z A->B try 7: same binding at zone A and ingress-jgc7w
+2026-12-16T21:10:39Z PASS A->B: 3 ingress pods, 7 tries
+2026-12-16T21:10:44Z POST /demo: HTTP 200, RESOURCE_REPORT_RETURNED, guard allowed: m3-report-read , correlation route-check-6fde358c-0f6a-4bb6-b198-83b4672971dc
+2026-12-16T21:10:44Z PASS guard

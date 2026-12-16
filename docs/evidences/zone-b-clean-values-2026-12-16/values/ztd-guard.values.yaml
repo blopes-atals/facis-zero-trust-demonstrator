@@ -1,0 +1,24 @@
+config:
+  inbound_audience: https://guard.facis.invalid
+  issuer: https://connector.m3.invalid
+  jwks_url: http://ztd-connector:8080/.well-known/jwks.json
+  peer_zone: zone-b
+  published_base_url: http://ztd-guard:8080
+  upstream_audience: https://resource.facis.invalid
+images:
+  envoy:
+    digest: sha256:0cd70a69172bb144ba70ed7cad61f3f5172f971c5e130ef48116e60e5fa815c1
+    repository: ghcr.io/fune5tiatlas/facis-zero-trust-demonstrator/envoy-runtime
+  guard:
+    digest: sha256:038c3d47ae055bf765a360ef93a11c6ec2f3d3aa1908d7dc0259a52459906360
+    repository: ghcr.io/fune5tiatlas/facis-zero-trust-demonstrator/guard
+  policy:
+    digest: sha256:30519d3e87349b5756a4da6f451028296cd07c7f0a303df4614fa78c0d40b1b1
+    repository: ghcr.io/fune5tiatlas/facis-zero-trust-demonstrator/policy-evaluator
+networkPolicy:
+  istiod:
+    enabled: true
+nodeSelector: {}
+podAnnotations:
+  sidecar.istio.io/nativeSidecar: "true"
+trustDomain: zone-b.trust.facis.cloud
