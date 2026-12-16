@@ -1,17 +1,16 @@
-== 2026-12-16T22:19:10Z before
+== 2026-12-16T23:46:48Z before
 ztd-connector.tgz: OK
 ztd-edge.tgz: OK
 ztd-guard.tgz: OK
 ztd-participant.tgz: OK
 ztd-resource.tgz: OK
 ztd-token-store.tgz: OK
-2026-12-16T22:19:26Z A->B try 1: same binding at zone A and ingress-jgc7w
-2026-12-16T22:19:41Z A->B try 2: same binding at zone A and ingress-kcpp7
-2026-12-16T22:19:55Z A->B try 3: same binding at zone A and ingress-kcpp7
-2026-12-16T22:20:09Z A->B try 4: same binding at zone A and ingress-zlbnl
-2026-12-16T22:20:09Z PASS A->B: 3 ingress pods, 4 tries
-2026-12-16T22:20:14Z POST /demo: HTTP 200, RESOURCE_REPORT_RETURNED, guard allowed: m3-report-read , correlation route-check-5ffc497a-6702-4c7f-88d2-e27471758835
-2026-12-16T22:20:14Z PASS guard
+2026-12-16T23:47:06Z A->B try 1: same binding at zone A and ingress-jgc7w
+2026-12-16T23:47:20Z A->B try 2: same binding at zone A and ingress-kcpp7
+2026-12-16T23:47:35Z A->B try 3: same binding at zone A and ingress-zlbnl
+2026-12-16T23:47:35Z PASS A->B: 3 ingress pods, 3 tries
+2026-12-16T23:47:39Z POST /demo: HTTP 200, RESOURCE_REPORT_RETURNED, guard allowed: m3-report-read , correlation route-check-790967f0-11a3-4d0c-b9d5-5cd39989863b
+2026-12-16T23:47:39Z PASS guard
 ztd-resource: revision 9, 9 revisions archived
 ztd-participant: revision 6, 6 revisions archived
 ztd-connector: revision 6, 6 revisions archived
@@ -23,14 +22,14 @@ schema ServiceAccount and NetworkPolicy: as recorded
   Deployment/ztd-protected-resource /spec/template/spec/nodeSelector/kubernetes.io/hostname: '<node>-rspf6' -> '<absent>'
   objects stored=7 new=7, differences=1
    kubectl apply --server-side --field-manager=helm --dry-run=server
-STOP: ztd-resource: the server refused an object
-Error from server (Forbidden): admission webhook "validation.gatekeeper.sh" denied the request: [ztd-verified-images] ADM-PROVIDER-DOWN: verification did not finish within 1s
-== ztd-resource: helm upgrade --dry-run=server 
-  Deployment/ztd-protected-resource /spec/template/spec/nodeSelector/kubernetes.io/hostname: '<node>-rspf6' -> '<absent>'
-  objects stored=7 new=7, differences=1
-   kubectl apply --server-side --field-manager=helm --dry-run=server
   objects=7 generation and UID compared, differences=0
 RESULT: PASS, 1 release(s)
+== ztd-participant: helm upgrade --dry-run=server 
+  Deployment/ztd-participant /spec/template/spec/nodeSelector/kubernetes.io/hostname: '<node>-rspf6' -> '<absent>'
+  objects stored=4 new=4, differences=1
+   kubectl apply --server-side --field-manager=helm --dry-run=server
+STOP: ztd-participant: the server refused an object
+Error from server (Forbidden): admission webhook "validation.gatekeeper.sh" denied the request: [ztd-verified-images] ADM-PROVIDER-DOWN: verification did not finish within 1s
 == ztd-participant: helm upgrade --dry-run=server 
   Deployment/ztd-participant /spec/template/spec/nodeSelector/kubernetes.io/hostname: '<node>-rspf6' -> '<absent>'
   objects stored=4 new=4, differences=1
@@ -64,8 +63,8 @@ RESULT: PASS, 1 release(s)
    kubectl apply --server-side --field-manager=helm --dry-run=server
   objects=8 generation and UID compared, differences=0
 RESULT: PASS, 1 release(s)
-ok   NetworkPolicy ztd-token-store-schema hook object, same UID
-ok   ServiceAccount ztd-token-store-schema hook object, same UID
-objects before=95 after=95 same UID=95
+hook NetworkPolicy ztd-token-store-schema same UID
+hook ServiceAccount ztd-token-store-schema same UID
+objects before=175 after=175 same UID=175
 RESULT: PASS
 PASS before: nothing was stored on the zone

@@ -1,0 +1,32 @@
+$ python3 tools/test-snapshots.py
+changed between the two snapshots                    default    --hooks-ran
+nothing                                              PASS       PASS
+only the UID of the schema ServiceAccount            FAIL       PASS
+only the UID of the schema NetworkPolicy             FAIL       PASS
+the UIDs of both schema objects                      FAIL       PASS
+UID and content of the schema NetworkPolicy          FAIL       FAIL
+the schema ServiceAccount is gone                    FAIL       FAIL
+the UID of another ServiceAccount                    FAIL       FAIL
+the UID of a ReplicaSet                              FAIL       FAIL
+a new ReplicaSet                                     FAIL       FAIL
+the owner of a ReplicaSet                            FAIL       FAIL
+a pod loses its owner                                FAIL       FAIL
+a generation not observed yet                        FAIL       FAIL
+generation and observed generation together          FAIL       FAIL
+the image a container runs, same pod                 FAIL       FAIL
+the image of an init container                       FAIL       FAIL
+an endpoint no longer ready                          FAIL       FAIL
+an endpoint that is another pod                      FAIL       FAIL
+only the clock and the counter of an EndpointSlice   PASS       PASS
+nothing, but a ReplicaSet with pods names the node   FAIL       FAIL
+RESULT: PASS, 19 cases
+
+The zone's own snapshot of the last run, with only the UID of the schema ServiceAccount edited in a copy:
+hook NetworkPolicy ztd-token-store-schema same UID
+FAIL ServiceAccount ztd-token-store-schema uid <uid> -> edited
+hook ServiceAccount ztd-token-store-schema new UID
+objects before=175 after=175 same UID=174
+RESULT: FAIL
+
+Merging the stored chart's defaults with the stored values, as check-values.py does, against 'helm get values --all',
+read only on the zone: equal for the six releases, at their starting revisions.

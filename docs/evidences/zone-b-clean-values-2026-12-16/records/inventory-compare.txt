@@ -1,4 +1,8 @@
-ok   NetworkPolicy ztd-token-store-schema hook object, same UID
-ok   ServiceAccount ztd-token-store-schema hook object, same UID
-objects before=95 after=95 same UID=95
+21:29 UTC to the end of the last run: objects before=95 after=95, missing=0 new=0, differences in uid, generation, content, ready, restarts: 0
+ReplicaSets and EndpointSlices are recorded from the last run on.
+
+The last run, its first snapshot against the one after the six rehearsals:
+hook NetworkPolicy ztd-token-store-schema same UID
+hook ServiceAccount ztd-token-store-schema same UID
+objects before=175 after=175 same UID=175
 RESULT: PASS

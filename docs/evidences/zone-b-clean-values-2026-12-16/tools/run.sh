@@ -3,9 +3,10 @@
 #   run.sh before              routes, revisions, hooks, archive, snapshot, rehearsal of the six; stores nothing
 #   run.sh upgrade <release>   checks, warm-up, THE UPGRADE, checks; once per release
 #   run.sh check <release>     reads only: after a STOP, what state is the release in? Finishes its checks if it is good
-#   run.sh repeat <release>    THE UPGRADE again, after an ADM-PROVIDER-DOWN that changed nothing; supervised
+#   run.sh repeat <release>    THE UPGRADE again, once in the whole run, supervised: only after a 'check' that found
+#                              ADM-PROVIDER-DOWN alone, nothing changed and both routes working
 #   run.sh end                 final checks, the clean revisions, the clean values of the entry
-#   run.sh clean-revision <release> <revision>    is this revision a safe rollback target?
+#   run.sh clean-revision <release> <revision>    a rollback target? Only the revision this run verified is
 # ZTD_CONTEXT          kubectl context. Production is recognised by the cluster, not by this name
 # ZTD_ISOLATED=1       required on any other cluster, refused on production: runs the token store's normal hooks,
 #                      skips the routes and the approved revision numbers
@@ -15,7 +16,9 @@
 # On production: KUBECONFIG with both zones and ZTD_ENTRY_CA, for check-routes.sh.
 set -euo pipefail
 umask 077
-usage() { sed -n 2,15p "$0" >&2; exit 2; }
+# Helm obeys these over --kube-context; kubectl, which checks the cluster, does not.
+unset "${!HELM_KUBE@}"
+usage() { sed -n 2,16p "$0" >&2; exit 2; }
 stop() { echo "STOP: $*" >&2; exit 1; }
 here=$(cd "$(dirname "$0")/.." && pwd)
 context=${ZTD_CONTEXT:?} approved=${ZTD_APPROVED_COMMIT:?} packages=${ZTD_PACKAGES:?} work=${ZTD_WORK:?}
@@ -39,15 +42,17 @@ inputs() {
 
 tools() {
   for t in helm kubectl jq python3 perl curl uuidgen shasum; do command -v $t > /dev/null || stop "$t is missing"; done
-  python3 -c 'import yaml' || stop "Python has no PyYAML"
+  python3 -c 'import sys; sys.path = [p for p in sys.path if p]; import yaml' || stop "Python has no PyYAML"
   case $(helm version --short) in v4.3.0*) ;; *) stop "Helm 4.3.0 is needed" ;; esac
 }
 
-# Which cluster is this? Sets $production.
+# Which cluster is this? Sets $production. The cluster that passed 'before' is the only one for this $ZTD_WORK.
 cluster() {
   uid=$(kubectl --context "$context" get namespace kube-system -o jsonpath='{.metadata.uid}') || stop "cannot read the cluster's identity"
   [ -n "$uid" ] || stop "the cluster has no identity"
-  if [ "$(printf %s "$uid" | shasum -a 256 | cut -d' ' -f1)" = "$production_id" ]; then
+  id=$(printf %s "$uid" | shasum -a 256 | cut -d' ' -f1)
+  if [ -e "$work/cluster" ]; then [ "$id" = "$(cat "$work/cluster")" ] || stop "'before' passed on another cluster"; fi
+  if [ "$id" = "$production_id" ]; then
     production=yes
     [ -z "${ZTD_ISOLATED:-}" ] || stop "this is production: ZTD_ISOLATED is refused"
     [ "$context" = zerotrust-b ] || stop "this is production: use its context zerotrust-b, the one the route check reads"
@@ -81,8 +86,9 @@ statuses() {
 
 revision() { h status "$1" -o json | jq -er .version; }
 
-# The values given, the computed values, the manifest and the hooks of a revision, read without error and
-# without the removed node.
+# Reads revision $2 of $1 again and compares all of it with what was approved and rehearsed in this run: the values
+# given, the computed values, the manifest and the hooks. Without the removed node is not enough: an older
+# revision may carry an older image.
 clean() {
   dir=$work/revisions/$1-$2
   mkdir -p "$dir"
@@ -93,10 +99,17 @@ clean() {
   for f in values computed manifest; do [ -s "$dir/$f.yaml" ] || stop "$1 $2: $f is empty"; done
   if [ "$1" = ztd-token-store ]; then grep -q ztd-token-store-migrate "$dir/hooks.yaml" || stop "$1 $2: no migration hook"; fi
   if grep -l rspf6 "$dir"/*.yaml; then stop "$1 $2 names the removed node"; fi
+  python3 "$here/tools/check-values.py" "$work/warm/$1.helm.json" "$here/values/$1.values.yaml" \
+    "$dir/values.yaml" "$dir/computed.yaml" || stop "$1 $2: its values are not the approved ones"
+  for f in manifest hooks; do
+    python3 "$here/tools/compare.py" "$work/warm/$1.$f.yaml" -- "$dir/$f.yaml" > "$dir/$f.diff" || stop "$1 $2: comparison failed"
+    grep -q 'differences=0$' "$dir/$f.diff" || { cat "$dir/$f.diff"; stop "$1 $2: the recorded $f differ from the rehearsed"; }
+  done
   echo "$1 revision $2: clean"
 }
 
 # Rehearse $1 into $work/$3 until it passes $2 times in a row, at most six tries. Only ADM-PROVIDER-DOWN is tried again.
+# Three in a row before an upgrade only warm the provider's cache: they do not show that the upgrade will pass.
 rehearse() {
   passes=0 try=0
   while [ $passes -lt "$2" ]; do
@@ -130,7 +143,9 @@ snapshot() {
 
 unchanged() {
   snapshot "$1"
-  python3 "$here/tools/compare-snapshots.py" "$work/snapshot-before.jsonl" "$work/snapshot-$1.jsonl" || stop "the zone changed"
+  hooks_ran=
+  if [ "$production" = no ] && [ -e "$work/started-ztd-token-store" ]; then hooks_ran=--hooks-ran; fi
+  python3 "$here/tools/compare-snapshots.py" ${hooks_ran:+"$hooks_ran"} "$work/snapshot-before.jsonl" "$work/snapshot-$1.jsonl" || stop "the zone changed"
 }
 
 # The token store's hooks, read only: the four known ones, with the serving image, and the live schema
@@ -156,6 +171,7 @@ before() {
   [ ! -e "$work/stored" ] || stop "$work was used already; take a new directory"
   tools; inputs; cluster; provider; statuses; routes before
   mkdir -p "$work/archive" "$work/stored"
+  echo "$id" > "$work/cluster"
   for r in $releases; do
     h history "$r" --max 1000 -o json > "$work/archive/$r.history.json" || stop "$r: no history"
     k get secret -l "owner=helm,name=$r" -o json > "$work/archive/$r.json" || stop "$r: no archive"
@@ -173,9 +189,9 @@ before() {
   fi
   snapshot before
   for r in $releases; do rehearse "$r" 1 rehearsal; done
-  (cd "$work" && shasum -a 256 archive/*.json rehearsal/*.objects.json > recovery.sha256)
+  (cd "$work" && shasum -a 256 archive/*.json rehearsal/*.objects.json > recovery.sha256) || stop "cannot hash the recovery"
   unchanged rehearsed
-  touch "$work/before-passed"
+  echo "$approved $(date +%s)" > "$work/before-passed"
   echo "PASS before: nothing was stored on the zone"
 }
 
@@ -189,29 +205,43 @@ at_expected() {
 # The checks every step on one release starts with.
 ready_for() {
   known "$1"
+  cluster
   [ -e "$work/before-passed" ] || stop "'before' has not passed in $work"
+  read -r commit passed < "$work/before-passed" || stop "cannot read when 'before' passed"
+  [ "$commit" = "$approved" ] || stop "'before' passed for another commit"
   for s in $releases; do
     [ "$s" = "$1" ] && break
     [ -e "$work/done-$s" ] || stop "$s comes first"
+    at=$(revision "$s") || stop "$s: cannot read the revision"
+    [ "$at" = "$(cat "$work/done-$s")" ] || stop "$s moved since its upgrade: the run ends here"
   done
   [ ! -e "$work/done-$1" ] || stop "$1 is done"
-  inputs; cluster
+  inputs
 }
 
 upgrade() {
   ready_for "$1"
   [ ! -e "$work/started-$1" ] || stop "$1 was already upgraded by this run: use 'check'"
+  # ztd-resource is the first: nothing has been written yet, so a new 'before' is always possible.
+  if [ "$1" = ztd-resource ]; then
+    age=$(($(date +%s) - passed))
+    [ "$age" -ge 0 ] && [ "$age" -le 3600 ] || stop "'before' passed more than an hour ago: run it again, with a new ZTD_WORK"
+  fi
   provider; statuses; at_expected "$1"
+  routes "$1-ready"
   write "$1"
 }
 
 repeat() {
   ready_for "$1"
   [ -e "$work/started-$1" ] || stop "$1 was not upgraded by this run"
+  [ ! -e "$work/repeated" ] || stop "the one repeat of this run was used, for $(cat "$work/repeated")"
+  [ -e "$work/repeatable-$1" ] || stop "run 'check $1' first: only it can allow the repeat"
   provider; statuses "$1"; at_expected "$1"
   failed_on_provider_only "$1" || stop "the failure was not ADM-PROVIDER-DOWN alone"
+  unchanged "$1-failed"
   routes "$1-failed"
-  write "$1"
+  write "$1" repeat
 }
 
 # The only function that changes the zone.
@@ -225,8 +255,13 @@ write() {
   fi
   rehearse "$r" 3 warm
   unchanged "$r-ready"
+  # The warm-up took a while, and a snapshot does not hold Helm's revisions: once more, right before the write.
+  cluster
+  if [ "${2:-}" = repeat ]; then statuses "$r"; else statuses; fi
+  at_expected "$r"
   inputs
   echo "$(date -u +%FT%TZ) UPGRADE $r from revision $(cat "$work/expected-$r") ${hooks[*]:-}"
+  if [ "${2:-}" = repeat ]; then echo "$r" > "$work/repeated"; fi
   echo $(($(cat "$work/expected-$r") + 1)) > "$work/expected-$r"
   touch "$work/started-$r"
   h upgrade "$r" "$packages/$r.tgz" --reset-values -f "$here/values/$r.values.yaml" --server-side=true \
@@ -240,12 +275,10 @@ finish() {
   at_expected "$1"
   new=$(cat "$work/expected-$1")
   statuses
-  clean "$1" "$new"
-  python3 "$here/tools/compare.py" "$work/warm/$1.manifest.yaml" "$work/warm/$1.hooks.yaml" -- \
-    "$work/revisions/$1-$new/manifest.yaml" "$work/revisions/$1-$new/hooks.yaml" > "$work/recorded-$1.diff" || stop "$1: comparison failed"
-  grep -q 'differences=0$' "$work/recorded-$1.diff" || stop "$1: the recorded revision is not the rehearsed one"
+  # The zone first: whatever is wrong with the recorded revision, this says whether a live object changed.
   unchanged "$1"
   routes "$1"
+  clean "$1" "$new"
   echo "$new" > "$work/done-$1"
   echo "PASS $1: revision $new"
 }
@@ -256,31 +289,30 @@ check() {
   last=$(cat "$work/expected-$1")
   at=$(revision "$1") || stop "$1: cannot read the revision"
   now=$(h status "$1" -o json | jq -er .info.status) || stop "$1: no status"
-  if [ "$at" = $((last - 1)) ]; then
-    # Helm stores the new revision before it touches an object, so it stopped before both.
-    if [ "$now" = failed ]; then
-      # That write was a repeat: the release is still at the failed revision before it.
-      statuses "$1"; unchanged "$1-check"
-      echo "$at" > "$work/expected-$1"
-      stop "$1: Helm recorded no new revision and nothing changed; 'repeat' may run again once the cause is known"
-    fi
-    statuses; unchanged "$1-check"
-    echo $((last - 1)) > "$work/expected-$1"
-    rm "$work/started-$1"
-    stop "$1: Helm recorded no new revision and nothing changed; 'upgrade' may run again once the cause is known"
-  fi
-  at_expected "$1"
-  if [ "$now" = deployed ]; then finish "$1"; return; fi
+  [ "$at" = $((last - 1)) ] || at_expected "$1"
+  if [ "$at" = "$last" ] && [ "$now" = deployed ]; then finish "$1"; return; fi
+  case $now in deployed) statuses ;; failed) statuses "$1" ;; esac
   unchanged "$1-check"
   routes "$1-check"
-  if failed_on_provider_only "$1"; then why="ADM-PROVIDER-DOWN alone: 'repeat' is possible, with supervision"; else why="no repeat"; fi
+  # Helm stores the new revision before it touches an object, so without one it stopped before both.
+  [ "$at" = "$last" ] || stop "$1: Helm recorded no new revision and nothing changed; nothing needs restoring; the run ends here"
+  why="no repeat: the run ends here"
+  if failed_on_provider_only "$1"; then
+    if [ -e "$work/repeated" ]; then
+      why="the one repeat of this run was used: the run ends here"
+    else
+      touch "$work/repeatable-$1"
+      why="ADM-PROVIDER-DOWN alone: one 'repeat' is possible, with supervision"
+    fi
+  fi
   stop "$1 is '$now'; the live objects are unchanged and nothing needs restoring; $why"
 }
 
 clean_revision() {
   known "$1"
-  cluster
-  case $2 in '' | 0* | *[!0-9]*) stop "'$2' is not a revision" ;; esac
+  [ -e "$work/done-$1" ] || stop "$1: this run verified no revision of it"
+  [ "$2" = "$(cat "$work/done-$1")" ] || stop "$1 '$2' is not the revision this run verified, $(cat "$work/done-$1")"
+  inputs; cluster
   was=$(h history "$1" --max 1000 -o json | jq -r --argjson n "$2" '.[] | select(.revision == $n) | .status') || stop "$1: no history"
   case $was in deployed | superseded) ;; *) stop "$1 $2 is '${was:-absent}'" ;; esac
   clean "$1" "$2"
@@ -290,13 +322,15 @@ clean_revision() {
 end() {
   for r in $releases; do [ -e "$work/done-$r" ] || stop "$r was not upgraded"; done
   inputs; cluster; statuses
+  moved=
   for r in $releases; do
     at=$(revision "$r") || stop "$r: cannot read the revision"
-    [ "$at" = "$(cat "$work/done-$r")" ] || stop "$r moved since its upgrade"
+    [ "$at" = "$(cat "$work/done-$r")" ] || moved="$moved $r"
     clean "$r" "$(cat "$work/done-$r")"
   done
-  cp "$work/revisions/ztd-edge-$(cat "$work/done-ztd-edge")/values.yaml" "$work/ztd-edge.direct.values.yaml"
-  (cd "$work" && shasum -a 256 ztd-edge.direct.values.yaml)
+  cp "$work/revisions/ztd-edge-$(cat "$work/done-ztd-edge")/values.yaml" "$work/ztd-edge.direct.values.yaml" || stop "cannot write the values of the entry"
+  (cd "$work" && shasum -a 256 ztd-edge.direct.values.yaml) || stop "cannot hash the values of the entry"
+  [ -z "$moved" ] || stop "moved since their upgrade:$moved"
   unchanged end
   routes end
   echo "PASS end: the clean revisions above are the rollback targets"

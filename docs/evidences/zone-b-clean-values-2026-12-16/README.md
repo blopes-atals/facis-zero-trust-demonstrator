@@ -70,8 +70,8 @@ with the stored values gives the stored manifest, no difference, for all six
 ## Rehearsal on the server
 
 Both routes passed first ([`routes.txt`](records/routes.txt)): zone A's attested channel on each of zone B's
-three ingress pods, and `POST /demo` through the guard, `200`. Seven such requests were sent in all;
-four are not in the records: a fault in the check's script discarded the first run, and the fourth to sixth
+three ingress pods, and `POST /demo` through the guard, `200`. Eight such requests were sent in all;
+five are not in the records: a fault in the check's script discarded the first run, and the fourth to seventh
 came from earlier versions of `run.sh`.
 
 | Check | Result |
@@ -81,12 +81,18 @@ came from earlier versions of `run.sh`.
 | Control: the old manifest of `ztd-resource` | the comparison reports the selector and a new generation |
 | Field managers after the repair by hand | no manager owns a `nodeSelector`; `kubectl-rollout` owns only the restart annotation |
 | Creating the migration Job, its pod and a token store pod | admitted, no selector, sidecar images as in the live pod |
-| The zone before and after | 95 objects, same UIDs, generations, content, readiness and restarts |
+| The zone before and after the last run | 175 objects, 71 of them ReplicaSets: same UIDs, owners, generations, content, readiness, restarts, running images and ready endpoints |
+| The zone over the whole evening | from 21:29 on, the 95 objects recorded then: same UIDs, generations, content, readiness and restarts |
 
-The first full rehearsal (21:04) and the first route check used earlier versions of the scripts. The committed
-`run.sh before` then ran its checks and rehearsals on the zone ([`before.txt`](records/before.txt)). Its
+The first full rehearsal (21:04) and the first route check used earlier versions of the scripts. `run.sh before`
+then ran its checks and rehearsals on the zone ([`before.txt`](records/before.txt)). That run used the version before
+the last one: since then `before` also records its commit and time, stops if it cannot hash the recovery, ignores
+`HELM_KUBE*` variables and does not load Python modules from the current directory. This version ran only in the
+simulation; the run on 17 December starts with it. The
 `upgrade`, `check`, `repeat` and `end` steps were tried only against simulated `helm` and `kubectl`
-([`simulated-run.txt`](records/simulated-run.txt)).
+([`simulated-run.txt`](records/simulated-run.txt)). What a snapshot comparison
+accepts and refuses is tested by [`test-snapshots.py`](tools/test-snapshots.py), which needs no cluster
+([`snapshot-tests.txt`](records/snapshot-tests.txt)): a new UID of the schema ServiceAccount alone is a FAIL.
 
 The records are [`rehearsals.txt`](records/rehearsals.txt),
 [`job-pods-managers.txt`](records/job-pods-managers.txt),
@@ -96,12 +102,12 @@ stay private.
 
 Two refusals are on record:
 
-- **`ADM-PROVIDER-DOWN`, in eleven rehearsals,** once in the run of `before.txt`. The admission provider has 1 s to answer, and the
+- **`ADM-PROVIDER-DOWN`, in twelve rehearsals,** once in the run of `before.txt`. The admission provider has 1 s to answer, and the
   first verification of an image can take longer. A release can pass and be refused seconds later (`ztd-edge`,
   21:14:04 and 21:14:11). The likely reason, from the provider's source and not measured here: each of its two
   replicas remembers a good answer on its own, for five minutes. The same refusal failed earlier upgrades
-  here. **A real upgrade can hit it and stop the run half way**; the warm-up before each upgrade lowers the
-  risk and does not remove it.
+  here. **A real upgrade can hit it and stop the run half way**; the three rehearsals before each upgrade are
+  only a warm-up: they lower the risk and do not remove it.
 - **`ADM-NAME-INVALID`, twice.** The first two pod rehearsals used names outside the zone's naming rule.
   They were repeated with names of the form a Job and a ReplicaSet give.
 
@@ -109,16 +115,19 @@ Two refusals are on record:
 
 Proposed for 17 December, in the order of the table, the public entry last.
 
-- Before the first release: both routes are confirmed again, the retained revisions are archived (kept
-  until the channel cutover is over), and the recovery without the selector is prepared.
+- Before the first release: a new `before` confirms both routes and the packages, takes a new capture, archives the
+  retained revisions and prepares the recovery without the selector. Its folder holds complete release Secrets:
+  private, outside Git, kept until the channel cutover is over.
+- One pass, one release after the other.
 - `--history-max 0` on every upgrade, repeats included. Helm's default of ten would delete the oldest revisions.
-- A -> B and the guard's `200` are tested after each release.
+- A -> B and the guard's `200` are tested before and after each release.
 - The token store runs once with `--no-hooks`, after `migrate status` shows nothing pending. Both recorded
   hooks are checked afterwards. A supervised repeat checks `migrate status` again and keeps `--no-hooks`.
-- `ADM-PROVIDER-DOWN` stops the run. A supervised repeat needs the conditions in `commands.md`.
-- A rollback goes only to a revision checked to be clean.
-- Time: `run.sh before` took one to three minutes, most of it on the routes, which are checked again after each
-  release; the six upgrades with their checks should take about half an hour if nothing fails. Reserve
+- Any failure stops the run, and the state is checked. One supervised repeat is possible in the whole run, only for a
+  proven `ADM-PROVIDER-DOWN` alone, with the zone unchanged and both routes working.
+- A rollback goes only to the revision that this run verified: values, computed values, manifest and hooks.
+- Time: `run.sh before` took one to three minutes, most of it on the routes, which are checked again before and
+  after each release; the six upgrades with their checks should take about three quarters of an hour if nothing fails. Reserve
   two hours before the general rehearsal, for recovery and a full test. With less time, or after any failed check, postpone until after
   the demonstration. The freeze is Friday 18 December, 14:00 CET.
 
@@ -136,7 +145,7 @@ an isolated environment, not in production:
 - pass: both runs finish without a manual step, every workload is Ready, and between the two runs no
   object is added, lost or recreated. The exceptions are the ServiceAccount and NetworkPolicy
   `ztd-token-store-schema`, which the hook deletes and creates each time. To compare:
-  `python3 tools/compare-snapshots.py <first ZTD_WORK>/snapshot-before.jsonl <second ZTD_WORK>/snapshot-end.jsonl`.
+  `python3 tools/compare-snapshots.py --hooks-ran <first ZTD_WORK>/snapshot-before.jsonl <second ZTD_WORK>/snapshot-end.jsonl`.
 
 This environment is not built yet. The second pass in production, after the demonstration, closes the line. It
 needs the normal hooks, which `run.sh` refuses to run on zone B (recognised by the cluster, not by the name of
