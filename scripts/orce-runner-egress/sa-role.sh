@@ -25,6 +25,7 @@
 # KUBE_CONTEXT is required: the kubectl context of the caller's kubeconfig, copied once for the run so that
 # every read and write goes to the cluster that was checked. Needs kubectl and jq; the Bash 3.2 of macOS is enough.
 set -euo pipefail
+export KUBERC=off   # kubectl's own preferences of the caller could make a write a dry run, or ask before a deletion
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 manifest="$root/deployment/orce-runner-egress/orce-sa-role.yaml"
@@ -54,8 +55,8 @@ who="system:serviceaccount:$ns:$sa"
 
 work="$(mktemp -d)"
 # The copy of the kubeconfig goes however often a signal comes, but for SIGKILL: a Bash without these traps can end at the
-# second one before its EXIT trap has run. No test covers the one for INT: the EXIT trap does for a single INT, and a
-# flood can hang Bash itself.
+# second one before its EXIT trap has run. They also end the run: without them it would go on after a signal that ended
+# one command. policy_test.sh has each signal once, and again and again; INT only once, as a flood of it can hang Bash itself.
 # shellcheck disable=SC2317,SC2329  # reached through the traps
 clean() { trap '' INT TERM HUP; rm -rf "${work:?}"; }
 trap clean EXIT

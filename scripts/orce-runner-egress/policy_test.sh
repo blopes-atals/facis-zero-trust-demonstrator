@@ -6,8 +6,10 @@
 # one of them with jq. The addresses are documentation ranges, so a case runs with REHEARSAL=1 on nodes
 # that kind made, except those that show what is asked outside the rehearsal, with two addresses that IANA's
 # registry has globally reachable for protocols, and no host's. For apply, a second stand-in creates and deletes in
-# a copy of those files, as the API server and calicoctl do, and does what $fix/at says at a given moment. Waiting
-# takes no time here: a third one, for sleep, counts the waits.
+# a copy of those files, as the API server and calicoctl do, and does what $fix/at says at a given moment. The errors
+# it gives to a creation are those of kubectl 1.35 and 1.37, as a local server made them give them.
+#
+# With POSIXLY_CORRECT=1 the scripts under test, and the stand-ins, run in Bash's POSIX mode; this one does not.
 #
 #   scripts/orce-runner-egress/policy_test.sh
 #
@@ -15,6 +17,7 @@
 if ((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] < 404)); then
   echo "policy_test.sh: needs Bash 4.4 or later, and this is $BASH_VERSION: on macOS, brew install bash, and have it first on PATH" >&2; exit 2
 fi
+posix_mode="${POSIXLY_CORRECT+POSIXLY_CORRECT=1}"; set +o posix; shopt -u inherit_errexit
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 work="$(mktemp -d)"
@@ -25,6 +28,7 @@ cat >"$work/bin/kubectl" <<'SH'
 # The reads policy.sh makes, answered from the files in $FIX.
 args=(); while [ $# -gt 0 ]; do case "$1" in --kubeconfig|--context) shift 2 ;; --request-timeout=*) shift ;; *) args+=("$1"); shift ;; esac; done
 set -- "${args[@]}"
+[ "${KUBERC:-}" = off ] || echo "$*" >>"$FIX/preferences"   # it would read the caller's preferences
 case "$*" in
   "config view"*) echo "apiVersion: v1"; exit 0 ;;
   *) if [ -e "$FIX/burst" ]; then   # the same signal again and again, to the whole process group; this one ends with the first
@@ -81,13 +85,27 @@ file_of() { case "$1" in Tier|tier|tiers*) echo tiers ;; Global*|global*) echo g
 change() { local f="$1"; shift; jq "$@" "$FIX/$f.json" >"$FIX/new" && mv "$FIX/new" "$FIX/$f.json"; }
 drop() { change "$1" --arg n "$2" 'del(.items[] | select(.metadata.name == $n))'; }
 uid() { jq -r --arg n "$2" '.items[] | select(.metadata.name == $n) | .metadata.uid' "$FIX/$1.json"; }
-# add <file> <name> <own|other> <annotations>: the object as apply leaves it, stored as each API stores annotations
+# add <file> <name> <own|other> <annotations> [calicoctl]: the object as apply leaves it, or with its annotations where calicoctl
+# puts them. A UID says who created the object, and an own one which object it is
 version=0
 add() {
-  version=$((version + 1))
-  change "$1" --arg v "$$$version" --arg f "$1" --arg n "$2" --arg uid "$3-$RANDOM$RANDOM" --argjson notes "$4" --slurpfile whole "$FIX/whole.json" '
+  local at n=000000000000 who=bbbb
+  version=$((version + 1)) at="${6:-$$$version}"
+  if [ "$3" = own ]; then who=aaaa; case "$2" in ztd-egress) n=000000000001 ;; *.runner) n=000000000002 ;; *-hosts) n=000000000003 ;; *) n=000000000004 ;; esac
+  else n="$(printf '%012d' "$RANDOM$RANDOM")"; fi
+  change "$1" --arg v "$at" --arg n "$2" --arg uid "0000$who-0000-4000-8000-$n" --argjson notes "$4" --arg by "${5:-}" --arg f "$1" --slurpfile whole "$FIX/whole.json" '
     .items += [$whole[0][$f][] | select(.metadata.name == $n) | .metadata += {uid: $uid, generation: 1, resourceVersion: $v, annotations:
-      (if $f == "networkpolicies" then $notes else {"projectcalico.org/metadata": ({creationTimestamp: null, annotations: $notes} | tojson)} end)}]'
+      (if $by == "" then $notes else {"projectcalico.org/metadata": ({creationTimestamp: null, annotations: $notes} | tojson)} end)}]'
+}
+version_of() { jq -r --arg n "$2" '.items[] | select(.metadata.name == $n) | .metadata.resourceVersion' "$FIX/$1.json"; }
+notes_of() { jq -c --arg n "$2" '.items[] | select(.metadata.name == $n) | .metadata.annotations | if has("projectcalico.org/metadata") then .["projectcalico.org/metadata"] | fromjson | .annotations else . end' "$FIX/$1.json"; }
+# twin <file> <name>: another object in the place of the one there, with the same annotations and even the same version: only
+# the UID tells them apart
+twin() {
+  local notes at by=""
+  notes="$(notes_of "$1" "$2")" at="$(version_of "$1" "$2")"
+  ! grep -q projectcalico.org/metadata <<<"$(jq --arg n "$2" '.items[] | select(.metadata.name == $n)' "$FIX/$1.json")" || by=calicoctl
+  drop "$1" "$2"; add "$1" "$2" other "$notes" "$by" "$at"
 }
 # edit <file> <name> <jq>: a change of the object where it is; only one to its spec raises the generation
 edit() { version=$((version + 1)); change "$1" --arg n "$2" --arg v "$$$version" "(.items[] | select(.metadata.name == \$n)) |= (. as \$was | $3 | .metadata.resourceVersion = \$v | if .spec == \$was.spec then . else .metadata.generation += 1 end)"; }
@@ -98,7 +116,7 @@ notify() { case "$1" in
   group-*) kill "-${1#group-}" -- "-$(cat "$FIX/pid")"; [ "$1" != group-TERM ] || exit 143 ;;
 esac; }
 once() { [ -e "$FIX/notified" ] || { : >"$FIX/notified"; notify "$1"; }; }
-guest() { change "$1" '.items += [{kind: "'"$2"'", metadata: {name: "guest", uid: "other-1"}, spec: {tier: "ztd-egress", types: ["Ingress"]}}]'; }
+guest() { drop "$1" guest; change "$1" '.items += [{kind: "'"$2"'", metadata: {name: "guest", uid: "0000bbbb-0000-4000-8000-000000000009"}, spec: {tier: "ztd-egress", types: ["Ingress"]}}]'; }
 has_staged() { jq '.items | length > 0' "$FIX/staged.json"; }
 # at <moment> <name>: what the case wants to happen there, in its order
 at() { [ ! -f "$FIX/at" ] || awk -v m="$1" -v n="$2" '$1 == m && $2 == n { print $3 }' "$FIX/at"; }
@@ -109,48 +127,86 @@ case "$*" in
       staged*) [ "$staged" = false ] || echo "customresourcedefinition.apiextensions.k8s.io/$kind" ;;
       *.crd.projectcalico.org) echo "customresourcedefinition.apiextensions.k8s.io/$kind" ;;
     esac; done; exit 0 ;;
-  *jsonpath*) files=("$FIX/global.json")
+  "get "*jsonpath*) files=("$FIX/global.json")
     case "$2" in *staged*) [ "$(has_staged)" = true ] || { say "no such resource"; exit 1; }; files+=("$FIX/staged.json") ;; esac
     case "$*" in *"{.kind}/"*) kind=yes ;; *) kind="" ;; esac
     jq -j --arg kind "$kind" '.items[] | select(.spec.tier == "ztd-egress") | (if $kind == "" then "" else (.kind // "GlobalNetworkPolicy") + "/" end) + .metadata.name + " "' "${files[@]}"; exit 0 ;;
-  wait*)   # one wait of the run; a write that is late by so many arrives
-    echo . >>"$FIX/waits"
-    while read -r waits f name notes; do
-      [ "$waits" != "$(wc -l <"$FIX/waits" | tr -d ' ')" ] || add "$f" "$name" own "$notes"
-    done <"$FIX/on-its-way"; exit 0 ;;
+  arrive)   # what a case left on its way
+    while read -r f name notes; do add "$f" "$name" own "$notes"; done <"$FIX/on-its-way"; exit 0 ;;
   "moment read")
-    if grep -q '"own-' "$FIX/tiers.json" "$FIX/networkpolicies.json"; then for what in $(at read installed); do notify "$what"; done; fi; exit 0 ;;
+    if grep -q '"0000aaaa-' "$FIX/tiers.json" "$FIX/networkpolicies.json"; then for what in $(at read installed); do notify "$what"; done; fi; exit 0 ;;
 esac
 while [ "$1" = -n ]; do shift 2; done
 case "$1" in
   get)
     f="$(file_of "$2")"
     [ ! -e "$FIX/blind-$3" ] || { say "$3 cannot be read"; exit 1; }
-    if [ "${*: -1}" = json ]; then for what in $(at read "$3"); do once "$what"; done; fi   # only undo reads the whole object
+    if [ "${*: -1}" = json ]; then for what in $(at read "$3"); do case "$what" in guest) guest global GlobalNetworkPolicy ;; every-*) notify "${what#every-}" ;; *) once "$what" ;; esac; done; fi   # only undo reads the whole object
     [ -n "$(uid "$f" "$3")" ] || exit 0
     if [ "${*: -1}" = json ]; then jq --arg n "$3" '.items[] | select(.metadata.name == $n)' "$FIX/$f.json"; else echo "$2/$3"; fi ;;
   create)
-    f="$(file_of "$(sed -n 's/^kind: //p' "$3")")" name="$(sed -n 's/^  name: //p' "$3")" notes="$(sed -n 's/^  annotations: //p' "$3")" answer=0
-    for what in $(at create "$name"); do case "$what" in early) say "refused"; exit 1 ;; halted) notify signal-TERM; say "refused"; exit 1 ;; behind-*) echo "${what#behind-} $f $name $notes" >>"$FIX/on-its-way"; say "no answer"; exit 1 ;; foreign) add "$f" "$name" other '{"ztd.facis.io/apply-run": "0123456789abcdef0123456789abcdef"}' ;; unmarked) add "$f" "$name" other '{}' ;; cut) notify signal-TERM ;; esac; done
-    [ -z "$(uid "$f" "$name")" ] || { say "$name already exists"; exit 1; }
-    add "$f" "$name" own "${notes:-"{}"}"
+    f="$(file_of "$(sed -n 's/^kind: //p' "$3")")" name="$(sed -n 's/^  name: //p' "$3")" notes="$(sed -n 's/^  annotations: //p' "$3")" answer=0 by="" tells=""
+    ! grep -q "^apiVersion: projectcalico.org/v3" "$3" || by=calicoctl
+    case "$*" in *"-o jsonpath={.metadata.uid}"*) tells=yes ;; esac
+    from="error when creating \"$3\": " kind="$(sed -n 's/^kind: //p' "$3")"
     for what in $(at create "$name"); do case "$what" in
-      late) say "the answer is lost"; answer=1 ;;
+      early|Forbidden) echo "Error from server (Forbidden): $from$name is forbidden" >&2; exit 1 ;;
+      BadRequest) printf 'Error from server (BadRequest): %sstrict decoding error\nsecond line\n' "$from" >&2; exit 1 ;;
+      Unauthorized) echo "error: You must be logged in to the server (${from}Unauthorized)" >&2; exit 1 ;;
+      Invalid) echo "The $kind \"$name\" is invalid: spec.order: Invalid value" >&2; exit 1 ;;
+      Invalid-by-policy) echo "The tiers \"$name\" is invalid: : ValidatingAdmissionPolicy 'x' denied request: Error from server (Timeout): no" >&2; exit 1 ;;
+      Invalid-no-causes) echo "The $kind \"$name\" is invalid" >&2; exit 1 ;;
+      Invalid-bare) echo "The request is invalid: ${from}no" >&2; exit 1 ;;
+      halted) notify signal-TERM; echo "Error from server (Forbidden): $from$name is forbidden" >&2; exit 1 ;;
+      # No proof that nothing was stored, whatever else it says.
+      AlreadyExists) echo "Error from server (AlreadyExists): $from$name already exists" >&2; exit 1 ;;
+      InternalError|ServerTimeout|TooManyRequests|NotFound) echo "Error from server ($what): ${from}no" >&2; exit 1 ;;
+      Timeout) printf 'Error from server (Timeout): %sError from server (Forbidden): %sx\nError from server (Forbidden): %sx\n' "$from" "$from" "$from" >&2; exit 1 ;;
+      webhook) echo "Error from server: ${from}admission webhook \"w\" denied the request: Error from server (Forbidden): ${from}x" >&2; exit 1 ;;
+      retried)   # sent twice, which kubectl says only when asked to
+        case "$*" in *--vmodule=with_retry=4*) echo 'I1216 11:40:58.483964  544016 with_retry.go:234] "Got a Retry-After response" delay="1s" attempt=1 url="x"' >&2 ;; esac
+        echo "Error from server (Forbidden): ${from}x" >&2; exit 1 ;;
+      other-file) echo "Error from server (Forbidden): error when creating \"/elsewhere.yaml\": x" >&2; exit 1 ;;
+      other-name) echo "The $kind \"another\" is invalid: \"$name\" is invalid: x" >&2; exit 1 ;;
+      refused-connection) echo "The connection to the server \"$name\" is invalid: was refused - did you specify the right host or port?" >&2; exit 1 ;;
+      EOF) echo "error: ${from}Post \"http://x\": EOF" >&2; exit 1 ;;
+      silent) exit 1 ;;
+      behind) echo "$f $name $notes" >>"$FIX/on-its-way"; echo "error: ${from}Post \"http://x\": EOF" >&2; exit 1 ;;
+      behind-group-*) echo "$f $name $notes" >>"$FIX/on-its-way"; notify "${what#behind-}"; exit 1 ;;
+      foreign) add "$f" "$name" other '{"ztd.facis.io/apply-run": "0123456789abcdef0123456789abcdef"}' ;;
+      unmarked) add "$f" "$name" other '{}' ;;
+      cut) notify signal-TERM ;;
+    esac; done
+    [ -z "$(uid "$f" "$name")" ] || { echo "Error from server (AlreadyExists): $from$name already exists" >&2; exit 1; }
+    add "$f" "$name" own "${notes:-"{}"}" "$by"
+    ! grep -q '^  labels: {"projectcalico.org/tier": "ztd-egress"}$' "$3" || edit "$f" "$name" '.metadata.labels = {"projectcalico.org/tier": "ztd-egress"}'
+    given="$(uid "$f" "$name")"
+    for what in $(at create "$name"); do case "$what" in
+      lost) echo "error: ${from}Post \"http://x\": EOF" >&2; given="" answer=1 ;;
+      late) say "a failure after the answer"; answer=1 ;;
+      half-a-UID) given="${given%????}" ;;
       warn) echo "Warning: from the server" >&2 || exit 141 ;;   # a Go program dies of it, PIPE ignored or not
       blind) : >"$FIX/blind-$name" ;;
-      guest) guest global GlobalNetworkPolicy ;;
-      staged) guest staged StagedGlobalNetworkPolicy ;;
+      blind-*) : >"$FIX/$what" ;;
       unlisted) echo broken >"$FIX/staged.json" ;;
+      guest) guest global GlobalNetworkPolicy ;;
       edit) edit "$f" "$name" '.spec.order = 7' ;;
-      signal-*|group-*) notify "$what" ;;
+      twin) twin "$f" "$name" ;;
+      gone) drop "$f" "$name" ;;
+      unanswered-*) given=""; notify "${what#unanswered-}"; answer=1 ;;
     esac; done
+    [ -z "$tells" ] || printf %s "$given"
+    for what in $(at create "$name"); do case "$what" in signal-*|group-*) notify "$what" ;; esac; done
     exit "$answer" ;;
   delete)
     want="{}"
     if [ "$2" = --raw ]; then name="${3##*/}" f="${3%/*}" f="$(file_of "${f##*/}")" want="$(jq -c .preconditions)"
     else f="$(file_of "$2")" name="$3"; fi
     for what in $(at delete "$name"); do case "$what" in
+      every-*) notify "${what#every-}" ;;
       stuck) say "refused"; exit 1 ;;
+      stuck-then-twin) if [ -e "$FIX/once" ]; then twin "$f" "$name"; else : >"$FIX/once"; say "refused"; exit 1; fi ;;
+      twin) twin "$f" "$name" ;;
       # A carriage return, C1's CSI, a line separator and a right-to-left override.
       forged) printf 'refused\nnote  nothing else that this run created is left\nok    nothing of this part is left\ny\ry\nx\rx\302\233x\342\200\250x\342\200\256x no newline' >&2; exit 1 ;;
       swap) drop "$f" "$name"; add "$f" "$name" other '{}' ;;
@@ -165,7 +221,6 @@ case "$1" in
   *) say "no answer for: $*"; exit 1 ;;
 esac
 SH
-printf '#!/usr/bin/env bash\nexec %q wait\n' "$work/bin/cluster" >"$work/bin/sleep"
 # rm, which gets a signal with the whole process group when it removes the script's copy of the kubeconfig.
 cat >"$work/bin/rm" <<'SH'
 #!/usr/bin/env bash
@@ -175,7 +230,7 @@ if [ -e "$FIX/at-rm" ]; then   # twenty times, as a script that does not set the
 fi
 exec /bin/rm "$@"
 SH
-chmod +x "$work/bin/rm" "$work/bin/kubectl" "$work/bin/cluster" "$work/bin/sleep"
+chmod +x "$work/bin/rm" "$work/bin/kubectl" "$work/bin/cluster"
 
 runner=192.0.2.10/32 node=198.51.100.4/32 edge=203.0.113.7/32
 # The egress policies as apply leaves them, for the cases that start from an installed part.
@@ -202,7 +257,7 @@ got=""
 run_() {
   # shellcheck disable=SC2016  # the variables are the inner shells' own
   env -i PATH="$work/bin:$PATH" FIX="$work/fix" KUBE_CONTEXT=stand-in REHEARSAL=1 RUNNER_CIDR="$runner" \
-    HOST_ENDPOINTS=yes RUNNER_NODE_CIDRS="$node" RUNNER_NODE_PORT=30443 ZONE_B_EDGE_CIDR="$edge" CALICOCTL="$work/bin/cluster" "${@:3}" \
+    HOST_ENDPOINTS=yes RUNNER_NODE_CIDRS="$node" RUNNER_NODE_PORT=30443 ZONE_B_EDGE_CIDR="$edge" CALICOCTL="$work/bin/cluster" ${posix_mode:+"$posix_mode"} "${@:3}" \
     bash -c 'set -m; bash -c '\''echo $$ >"$FIX/pid"; exec bash "$@"'\'' run "$@" & run=$!
       ( /bin/sleep 120; kill -KILL -- "-$run" ) </dev/null >/dev/null 2>&1 & watch=$!
       set +m; status=0; wait "$run" || status=$?; kill -- "-$watch"; exit "$status"' run "$here/${script:-policy.sh}" "$1" ${2:+"$2"}
@@ -248,7 +303,7 @@ says_() { # says_ <text>: the last case's output has it too
 }
 left_() { # left_ <object=own|other ...>: what the last case left of the egress policies, and who created it
   local is
-  is="$(jq -rs '[.[].items[].metadata | select(.uid != null) | "\(.name)=\(.uid | split("-")[0])"] | join(" ")' \
+  is="$(jq -rs '[.[].items[].metadata | select(.uid != null) | "\(.name)=\(if .uid | startswith("0000aaaa-") then "own" else "other" end)"] | join(" ")' \
     "$work/fix/tiers.json" "$work/fix/global.json" "$work/fix/networkpolicies.json")"
   if [ "$is" = "$1" ]; then passed "  and leaves: ${1:-nothing}"; else not_passed "  and leaves: ${is:-nothing}, expected ${1:-nothing}"; fi
 }
@@ -518,101 +573,200 @@ done
 
 echo "== apply undoes what it created, and nothing else"
 np_is=networkpolicy/xfsc-orce-no-zone-b-edge gnp_is=globalnetworkpolicy/ztd-egress.runner
-by_hand="Nothing more was deleted: reconcile it by hand. Created by this run and left:"
+own_uid=0000aaaa-0000-4000-8000-00000000000   # and a digit: 1 the tier, 2 and 3 its policies, 4 the edge policy
+tier_own="tier/ztd-egress (UID ${own_uid}1)" gnp_own="$gnp_is (UID ${own_uid}2)" np_own="$np_is (UID ${own_uid}4)"
+by_hand="Nothing more was deleted: reconcile it by hand."
+also="Also created by this run, as read now:" none="Nothing else that this run created is left"
+same="there, its spec unchanged"
+kept="note  $tier_own stays. As read now it is the one this run created, its spec unchanged, with no policy in it, so it changes nothing: apply again completes the part, withdraw removes it"
+done_="note  nothing else that this run created is left"
+all_own="ztd-egress=own ztd-egress.runner=own ztd-egress.runner-hosts=own"
+again_() { # again_ <mode> <exit status> <a line it must have> <what is left>: another run on what the last case left, where nothing happens
+  : >"$work/fix/at"; rm -f -- "${work:?}/fix/once" "${work:?}/fix/notified"
+  got="$(run_ "$1" "${part_:-runner}" 2>&1; echo "exit=$?")"
+  if [ "${got##*exit=}" = "$2" ] && grep -qF -- "$3" <<<"$got"; then passed "  then $1: $3"; else not_passed "  then $1, expected exit $2 and: $3"; fi
+  left_ "$4"
+}
 case_ "apply the edge part" 0 "$whole" edge apply; left_ "xfsc-orce-no-zone-b-edge=own"
 case_ "  again, on the whole part" 0 "note  $np_is is there already, and is not written" edge apply "networkpolicies=$np"
-case_ "apply the runner part" 0 "$whole" runner apply; left_ "ztd-egress=own ztd-egress.runner=own ztd-egress.runner-hosts=own"
+case_ "apply the runner part" 0 "$whole" runner apply; left_ "$all_own"
+got="$(jq -rs '[.[].items[] | select(.metadata.uid != null) | "\(.metadata.name) \(.metadata.labels["projectcalico.org/tier"] // "-") \(.metadata.annotations["ztd.facis.io/apply-run"] // "" | test("^[0-9a-f]{32}$"))"] | join(", ")' \
+  "$work/fix/tiers.json" "$work/fix/global.json")"
+if [ "$got" = "ztd-egress - true, ztd-egress.runner ztd-egress true, ztd-egress.runner-hosts ztd-egress true" ]; then passed "  in Calico's stored form: the tier's label on the policies, and the run's id"
+else not_passed "  in Calico's stored form: the tier's label on the policies, and the run's id"; fi
 case_ "  again, on the whole part" 0 "note  $gnp_is is there already, and is not written" runner apply "tiers=$tier" "global=$gnps"
+for mode in check apply; do
+  case_ "$mode on another Calico than the one whose stored form is known" 1 "FAIL  Calico is a v3.30, in whose stored form apply writes the part" runner "$mode" 'calicoversion=.spec.calicoVersion = "v3.31.0"'; left_ ""
+done
+case_ "  which the installed part does not depend on" 0 "$whole" runner check-installed "tiers=$tier" "global=$gnps" 'calicoversion=.spec.calicoVersion = "v3.31.0"'
+case_ "  nor the edge part" 0 "$whole" edge apply 'calicoversion=.spec.calicoVersion = "v3.31.0"'
+
+# A creation the API server refused: nothing can arrive. This run's policies go, the tier stays.
+for why in Forbidden BadRequest Unauthorized Invalid Invalid-by-policy Invalid-no-causes Invalid-bare; do
+  case_ "a creation is refused: $why" 1 "note  the cluster refused globalnetworkpolicy/ztd-egress.runner-hosts: that write stored nothing" runner apply "at:=create ztd-egress.runner-hosts $why"
+  says_ "note  $gnp_is removed again"; says_ "$kept"; says_ "$done_"; left_ "ztd-egress=own"
+done
+again_ apply 0 "$whole" "$all_own"; says_ "note  tier/ztd-egress is there already, and is not written"
+case_ "the first policy is refused: the tier is left alone" 1 "$kept" runner apply "at:=create ztd-egress.runner early"; left_ "ztd-egress=own"
+again_ withdraw 0 "ok    nothing of this part is left" ""
+case_ "the tier is refused: nothing is left" 1 "$done_" runner apply "at:=create ztd-egress early"; left_ ""
+case_ "the edge policy is refused" 1 "$done_" edge apply "at:=create xfsc-orce-no-zone-b-edge early"; left_ ""
+case_ "a tier that was there before the run is not spoken of" 1 "~tier/ztd-egress stays" runner apply "tiers=$tier | .items[-1].metadata.uid = \"0000bbbb-0000-4000-8000-000000000009\"" "at:=create ztd-egress.runner-hosts early"
+says_ "note  $gnp_is removed again"; left_ "ztd-egress=other"
+
+# A creation that gave neither a UID nor such a refusal: nothing at all is deleted.
+unsure_() { # unsure_ <kind/name>: what the line about it starts with
+  echo "FAIL  whether $1 was stored is not known, as the cluster gave neither its UID nor a refusal that proves it was not."
+}
+arrive="and the write may still arrive, so nothing was deleted; check says later whether it did: reconcile it by hand."
+hosts_is=globalnetworkpolicy/ztd-egress.runner-hosts
+for why in AlreadyExists InternalError ServerTimeout TooManyRequests NotFound Timeout webhook retried other-file other-name refused-connection EOF silent; do
+  case_ "a creation that may have been stored: $why" 1 "$(unsure_ "$hosts_is") It is not there now, $arrive $also $tier_own: $same; $gnp_own: $same" runner apply "at:=create ztd-egress.runner-hosts $why"
+  left_ "ztd-egress=own ztd-egress.runner=own"
+done
+case_ "the answer to a creation is lost" 1 "$(unsure_ "$hosts_is") It is there now, with this run's id, $arrive $also $tier_own: $same; $gnp_own: $same" runner apply "at:=create ztd-egress.runner-hosts lost"
+left_ "$all_own"
+case_ "  of the tier" 1 "$(unsure_ tier/ztd-egress) It is there now, with this run's id, $arrive $none" runner apply "at:=create ztd-egress lost"; left_ "ztd-egress=own"
+case_ "  of the edge policy" 1 "$(unsure_ "$np_is") It is there now, with this run's id, $arrive $none" edge apply "at:=create xfsc-orce-no-zone-b-edge lost"; left_ "xfsc-orce-no-zone-b-edge=own"
+case_ "  and what it stored cannot be read" 1 "$(unsure_ "$gnp_is") It could not be read, $arrive $also $tier_own: $same" runner apply $'at:=create ztd-egress.runner lost\ncreate ztd-egress.runner blind'
+left_ "ztd-egress=own ztd-egress.runner=own"
+case_ "an answer with part of a UID" 1 "$(unsure_ "$gnp_is")" runner apply "at:=create ztd-egress.runner half-a-UID"; left_ "ztd-egress=own ztd-egress.runner=own"
+case_ "a creation arrives after the run" 1 "$(unsure_ "$hosts_is") It is not there now, $arrive $also $tier_own: $same; $gnp_own: $same" runner apply "at:=create ztd-egress.runner-hosts behind"
+left_ "ztd-egress=own ztd-egress.runner=own"; FIX="$work/fix" "$work/bin/cluster" arrive; got="what arrived"; left_ "$all_own"
+again_ withdraw 0 "ok    nothing of this part is left" ""
+case_ "  the runner's policy, whose tier is there" 1 "$(unsure_ "$gnp_is")" runner apply "at:=create ztd-egress.runner behind"
+FIX="$work/fix" "$work/bin/cluster" arrive; got="what arrived"; left_ "ztd-egress=own ztd-egress.runner=own"
+again_ apply 0 "$whole" "$all_own"
+case_ "  the edge policy" 1 "$(unsure_ "$np_is")" edge apply "at:=create xfsc-orce-no-zone-b-edge behind"; left_ ""
 for what in foreign unmarked; do   # with the mark of another run, and with none
   case_ "somebody creates the edge policy between the read and the write ($what)" 1 \
-    "FAIL  $np_is is there, and this run did not create it. $by_hand nothing" edge apply "at:=create xfsc-orce-no-zone-b-edge $what"
+    "$(unsure_ "$np_is") It is there now, without this run's id, $arrive $none" edge apply "at:=create xfsc-orce-no-zone-b-edge $what"
   left_ "xfsc-orce-no-zone-b-edge=other"
   case_ "somebody creates the runner's policy between the read and the write ($what)" 1 \
-    "FAIL  $gnp_is is there, and this run did not create it. $by_hand tier/ztd-egress" runner apply "at:=create ztd-egress.runner $what"
+    "$(unsure_ "$gnp_is") It is there now, without this run's id, $arrive $also $tier_own: $same" runner apply "at:=create ztd-egress.runner $what"
   left_ "ztd-egress=own ztd-egress.runner=other"
 done
 says_ "look at who created what is there first: withdraw removes by name, whoever created it"
-case_ "somebody creates the last policy: the two before it are named" 1 "$by_hand tier/ztd-egress $gnp_is" runner apply "at:=create ztd-egress.runner-hosts foreign"
-left_ "ztd-egress=own ztd-egress.runner=own ztd-egress.runner-hosts=other"
-case_ "a later write that fails: this run's objects are removed" 1 "note  tier/ztd-egress removed again" runner apply "at:=create ztd-egress.runner-hosts early"
-says_ "note  $gnp_is removed again"; left_ ""
-case_ "  but not one that was there before it" 1 "note  $gnp_is removed again" runner apply "tiers=$tier | .items[-1].metadata.uid = \"other-1\"" "at:=create ztd-egress.runner-hosts early"
-left_ "ztd-egress=other"
-case_ "the answer to a write is lost, runner part" 1 "note  $gnp_is removed again" runner apply "at:=create ztd-egress.runner late"; left_ ""
-case_ "the answer to a write is lost, edge part" 1 "note  $np_is removed again" edge apply "at:=create xfsc-orce-no-zone-b-edge late"; left_ ""
-case_ "an object that cannot be read is left, with all before it" 1 "FAIL  $gnp_is could not be read, so whether this run created it is not known. $by_hand tier/ztd-egress" \
+
+# The UID came: it is this run's object, whatever the exit status, and only that one goes.
+case_ "a failure after the answer, runner part" 1 "note  $gnp_is removed again" runner apply "at:=create ztd-egress.runner late"
+says_ "FAIL  the write of $gnp_is failed"; says_ "$kept"; left_ "ztd-egress=own"
+case_ "a failure after the answer, edge part" 1 "note  $np_is removed again" edge apply "at:=create xfsc-orce-no-zone-b-edge late"; left_ ""
+gone="is there, but is not the one this run created, which had the UID"
+fails="create ztd-egress.runner-hosts early"
+case_ "another object with this run's id is in the place of the runner's policy before it is read" 1 "FAIL  $gnp_is $gone ${own_uid}2. $by_hand $also $tier_own: $same" \
+  runner apply $'at:=create ztd-egress.runner twin\n'"$fails"
+left_ "ztd-egress=own ztd-egress.runner=other"
+case_ "  just before its deletion" 1 "FAIL  $gnp_is $gone ${own_uid}2. $by_hand $also $tier_own: $same" runner apply $'at:=delete ztd-egress.runner twin\n'"$fails"
+left_ "ztd-egress=own ztd-egress.runner=other"
+case_ "  and between two tries to delete it" 1 "FAIL  $gnp_is $gone ${own_uid}2. $by_hand $also $tier_own: $same" runner apply $'at:=delete ztd-egress.runner stuck-then-twin\n'"$fails"
+left_ "ztd-egress=own ztd-egress.runner=other"
+case_ "  in the place of the edge policy before it is read" 1 "FAIL  $np_is $gone ${own_uid}4. $by_hand $none" edge apply $'at:=create xfsc-orce-no-zone-b-edge twin\ncreate xfsc-orce-no-zone-b-edge late'
+left_ "xfsc-orce-no-zone-b-edge=other"
+case_ "  just before its deletion" 1 "FAIL  $np_is $gone ${own_uid}4. $by_hand $none" edge apply $'at:=create xfsc-orce-no-zone-b-edge late\ndelete xfsc-orce-no-zone-b-edge twin'
+left_ "xfsc-orce-no-zone-b-edge=other"
+case_ "  and between two tries to delete it" 1 "FAIL  $np_is $gone ${own_uid}4. $by_hand $none" edge apply $'at:=create xfsc-orce-no-zone-b-edge late\ndelete xfsc-orce-no-zone-b-edge stuck-then-twin'
+left_ "xfsc-orce-no-zone-b-edge=other"
+case_ "another object without the id just before the deletion" 1 "FAIL  $gnp_is $gone ${own_uid}2. $by_hand $also $tier_own: $same" runner apply $'at:=create ztd-egress.runner late\ndelete ztd-egress.runner swap'
+left_ "ztd-egress=own ztd-egress.runner=other"
+case_ "an object that cannot be read is left, with all before it" 1 "FAIL  $gnp_own could not be read, so whether it is still the one this run created is not known. $by_hand $also $tier_own: $same" \
   runner apply $'at:=create ztd-egress.runner late\ncreate ztd-egress.runner blind'
 left_ "ztd-egress=own ztd-egress.runner=own"
-case_ "somebody replaces the runner's policy between the read and the deletion" 1 "FAIL  $gnp_is is there again, and this run did not create it. $by_hand tier/ztd-egress" \
-  runner apply $'at:=create ztd-egress.runner late\ndelete ztd-egress.runner swap'
-left_ "ztd-egress=own ztd-egress.runner=other"
-case_ "  and the edge policy" 1 "FAIL  $np_is is there again, and this run did not create it. $by_hand nothing" \
-  edge apply $'at:=create xfsc-orce-no-zone-b-edge late\ndelete xfsc-orce-no-zone-b-edge swap'
-left_ "xfsc-orce-no-zone-b-edge=other"
-case_ "an object that cannot be deleted" 1 "FAIL  $gnp_is could not be removed again. $by_hand tier/ztd-egress $gnp_is" \
+case_ "an object that cannot be deleted" 1 "FAIL  $gnp_own could not be removed again. $by_hand $also $tier_own: $same" \
   runner apply $'at:=create ztd-egress.runner late\ndelete ztd-egress.runner stuck'
 left_ "ztd-egress=own ztd-egress.runner=own"
-case_ "the tier holds somebody else's policy, and stays" 1 "FAIL  tier/ztd-egress holds policies that are not of this run: GlobalNetworkPolicy/guest. $by_hand tier/ztd-egress" \
-  runner apply $'at:=create ztd-egress.runner guest\ncreate ztd-egress.runner late'
-left_ "ztd-egress=own guest=other"
-for signal in INT TERM HUP; do
-  case_ "cut short by $signal" 1 "FAIL  interrupted" runner apply "at:=create ztd-egress.runner signal-$signal"; left_ ""
+case_ "an object that somebody deleted" 1 "note  $gnp_is is gone already" runner apply $'at:=create ztd-egress.runner late\ncreate ztd-egress.runner gone'; left_ "ztd-egress=own"
+case_ "the runner's policy is changed after its creation" 1 "FAIL  $gnp_own was changed (generation 2) after this run created it. $by_hand $also $tier_own: $same" \
+  runner apply $'at:=create ztd-egress.runner edit\ncreate ztd-egress.runner late'
+left_ "ztd-egress=own ztd-egress.runner=own"
+case_ "  and the edge policy" 1 "FAIL  $np_own was changed (generation 2) after this run created it. $by_hand $none" \
+  edge apply $'at:=create xfsc-orce-no-zone-b-edge edit\ncreate xfsc-orce-no-zone-b-edge late'
+left_ "xfsc-orce-no-zone-b-edge=own"
+case_ "  and between the read and the deletion" 1 "FAIL  $gnp_own was changed just before its deletion, and stays. $by_hand $also $tier_own: $same" \
+  runner apply $'at:=create ztd-egress.runner late\ndelete ztd-egress.runner label'
+left_ "ztd-egress=own ztd-egress.runner=own"
+
+# Whenever somebody's policy enters the tier, it keeps its tier: apply never deletes that one, and says
+# that it is not empty.
+guests="FAIL  $tier_own stays, and holds policies that are not of this run, which need it: GlobalNetworkPolicy/guest: reconcile it by hand. $none"
+case_ "somebody's policy enters the tier before the undoing" 1 "$guests" runner apply $'at:=create ztd-egress.runner guest\ncreate ztd-egress.runner late'; left_ "ztd-egress=own guest=other"
+case_ "  while it deletes" 1 "$guests" runner apply $'at:=create ztd-egress.runner late\ndelete ztd-egress.runner guest'; left_ "ztd-egress=own guest=other"
+case_ "  while it reads" 1 "$guests" runner apply $'at:=create ztd-egress.runner late\nread ztd-egress.runner guest'; left_ "ztd-egress=own guest=other"
+case_ "  before a tier would be deleted, which is never asked for" 1 "$kept" runner apply $'at:=create ztd-egress.runner late\ndelete ztd-egress guest'; left_ "ztd-egress=own"
+
+case_ "  and which are in it cannot be read" 1 "FAIL  $tier_own stays, and which policies are in it could not be read: reconcile it by hand. $none" \
+  runner apply $'at:=create ztd-egress.runner unlisted\n'"$fails"; left_ "ztd-egress=own"
+case_ "  a policy of the part that was there before its tier" 1 "FAIL  $tier_own stays, and holds policies that are not of this run, which need it: GlobalNetworkPolicy/ztd-egress.runner: reconcile" \
+  runner apply "global=$(gnps_for "$runner" "$node" no)" "at:=$fails"; left_ "ztd-egress=own"
+
+# The tier is read before it is spoken of: what is said of it is true, and only of an untouched one that apply or withdraw go on.
+tier_() { # tier_ <what> <the line> <what happens to the tier> <what is left>: the next policy is refused, as is the first
+  local at
+  for at in ztd-egress.runner ztd-egress.runner-hosts; do
+    case_ "the tier $1, $at refused" 1 "$2" runner apply "at:=create ztd-egress $3"$'\n'"create $at early"
+    if grep -qE "it changes nothing|apply again|note  nothing else that this run created is left" <<<"$got"; then not_passed "  and recommends nothing"; else passed "  and recommends nothing"; fi
+    left_ "$4"
+  done
+}
+tier_ "was replaced by another with this run's id" "FAIL  tier/ztd-egress $gone ${own_uid}1. $by_hand $none" twin "ztd-egress=other"
+tier_ "was deleted" "FAIL  $tier_own is not there any more, and this run did not remove it: reconcile it by hand. $none" gone ""
+tier_ "was changed" "FAIL  $tier_own was changed (generation 2) after this run created it. $by_hand $none" edit "ztd-egress=own"
+tier_ "cannot be read" "FAIL  $tier_own could not be read, so whether it is still the one this run created is not known. $by_hand $none" blind "ztd-egress=own"
+# And so are the objects that another ending names.
+for what in "twin:gone, with another object in its place" "gone:gone" "edit:there, changed since" "blind:could not be read"; do
+  case_ "a creation that may have been stored names its tier as it is: ${what#*:}" 1 "$(unsure_ "$gnp_is") It is not there now, $arrive $also $tier_own: ${what#*:}" \
+    runner apply "at:=create ztd-egress ${what%%:*}"$'\ncreate ztd-egress.runner EOF'
+  case_ "  and so does a policy that stops the undoing" 1 "FAIL  $gnp_own could not be removed again. $by_hand $also $tier_own: ${what#*:}" \
+    runner apply "at:=create ztd-egress ${what%%:*}"$'\ndelete ztd-egress.runner stuck\n'"$fails"
 done
-case_ "cut short by TERM, with somebody's policy there" 1 "FAIL  $gnp_is is there, and this run did not create it. $by_hand tier/ztd-egress" runner apply \
+
+case_ "the read before a write fails" 1 "FAIL  globalnetworkpolicy/ztd-egress.runner-hosts could not be read: undoing what this run created" \
+  runner apply "at:=create ztd-egress.runner blind-ztd-egress.runner-hosts"
+says_ "note  $gnp_is removed again"; says_ "$kept"; left_ "ztd-egress=own"
+
+for signal in INT TERM HUP; do
+  case_ "cut short by $signal once the UID is stored" 1 "FAIL  interrupted" runner apply "at:=create ztd-egress.runner signal-$signal"; says_ "$kept"; left_ "ztd-egress=own"
+  case_ "  to the whole group" 1 "note  $gnp_is removed again" runner apply "at:=create ztd-egress.runner group-$signal"; says_ "$kept"; left_ "ztd-egress=own"
+  case_ "  before there is a UID" 1 "$(unsure_ "$gnp_is") It is there now, with this run's id, $arrive $also $tier_own: $same" runner apply "at:=create ztd-egress.runner unanswered-group-$signal"
+  says_ "FAIL  interrupted"; left_ "ztd-egress=own ztd-egress.runner=own"
+  case_ "  and before anything is stored" 1 "$(unsure_ "$gnp_is") It is not there now, $arrive $also $tier_own: $same" runner apply "at:=create ztd-egress.runner behind-group-$signal"
+  FIX="$work/fix" "$work/bin/cluster" arrive; left_ "ztd-egress=own ztd-egress.runner=own"
+done
+case_ "cut short by TERM, with somebody's policy there" 1 "$(unsure_ "$gnp_is") It is there now, without this run's id, $arrive $also $tier_own: $same" runner apply \
   $'at:=create ztd-egress.runner foreign\ncreate ztd-egress.runner cut'
 says_ "FAIL  interrupted"; left_ "ztd-egress=own ztd-egress.runner=other"
+case_ "a signal comes while a write runs that is then refused" 1 "note  the cluster refused $gnp_is: that write stored nothing" runner apply "at:=create ztd-egress.runner halted"
+says_ "FAIL  interrupted"; left_ "ztd-egress=own"
+if awk 'index($0, "      | Error from server (Forbidden)") == 1 { r = NR } /the cluster refused/ { u = NR } END { exit !(r && r < u) }' <<<"$got"; then
+  passed "  and shows the refusal before it speaks of one"; else not_passed "  and shows the refusal before it speaks of one"; fi
 
-case_ "  and by its tier, whose policies cannot be listed" 1 "FAIL  what else tier/ztd-egress holds could not be read. $by_hand tier/ztd-egress" \
-  runner apply $'at:=create ztd-egress.runner unlisted\ncreate ztd-egress.runner late'
-says_ "      | cluster stand-in: the answer is lost"; left_ "ztd-egress=own"
-case_ "a server message that holds lines like this script's" 1 "!note  nothing else that this run created is left" \
+case_ "a server message that holds lines like this script's" 1 "!$done_" \
   runner apply $'at:=create ztd-egress.runner late\ndelete ztd-egress.runner forged'
-says_ "      | note  nothing else that this run created is left"; says_ "      | y?y"; says_ "      | x?x?x?x?x no newline"
+says_ "      | $done_"; says_ "      | y?y"; says_ "      | x?x?x?x?x no newline"
 case_ "  and to withdraw" 1 "!ok    nothing of this part is left" runner withdraw "tiers=$tier" "global=$gnps" "at:=delete ztd-egress.runner-hosts forged"
 says_ "      | ok    nothing of this part is left"
 case_ "the part is written, and the check after it fails" 1 "FAIL  written, but the check after it does not hold" runner apply "whole=.global[0].spec.order = 5"
-left_ "ztd-egress=own ztd-egress.runner=own ztd-egress.runner-hosts=own"
-case_ "cut short during the check after the writes" 1 "note  tier/ztd-egress removed again" runner apply "at:=read installed signal-TERM"
-says_ "FAIL  interrupted"; left_ ""
+left_ "$all_own"
+case_ "cut short during the check after the writes" 1 "$kept" runner apply "at:=read installed signal-TERM"
+says_ "FAIL  interrupted"; left_ "ztd-egress=own"
 for signal in signal-INT signal-TERM signal-HUP group-INT group-TERM group-HUP; do   # group: kubectl gets it as well
-  case_ "a second signal while it undoes ($signal)" 1 "note  tier/ztd-egress removed again" runner apply \
+  case_ "a second signal while it undoes ($signal)" 1 "$done_" runner apply \
     $'at:=create ztd-egress.runner signal-INT\ndelete ztd-egress.runner '"$signal"
   if [ "$(grep -c "INT, TERM and HUP are ignored until that ends" <<<"$got")" = 1 ]; then passed "  and says once that it ignores them"
   else not_passed "  and says once that it ignores them"; fi
-  left_ ""
+  left_ "ztd-egress=own"
 done
-case_ "  and while it reads what it has to undo" 1 "note  tier/ztd-egress removed again" runner apply \
+case_ "  and while it reads what it has to undo" 1 "$done_" runner apply \
   $'at:=create ztd-egress.runner signal-INT\nread ztd-egress.runner group-TERM'
-left_ ""
-case_ "a first one while it undoes a write that failed" 1 "note  tier/ztd-egress removed again" runner apply \
-  $'at:=create ztd-egress.runner late\ndelete ztd-egress.runner group-TERM'
-left_ ""
-
-late="is not there, but unless the cluster refused it above, its write may still arrive after this run: look again later with check"
-case_ "a write without an answer arrives while it undoes, edge part" 1 "note  $np_is removed again" edge apply "at:=create xfsc-orce-no-zone-b-edge behind-2"; left_ ""
-case_ "  and one that has not arrived is named" 1 "FAIL  $np_is $late edge" edge apply "at:=create xfsc-orce-no-zone-b-edge behind-9"; left_ ""
-case_ "  before its tier is removed, runner part" 1 "note  tier/ztd-egress removed again, though $gnp_is may still arrive, then without it" runner apply "at:=create ztd-egress.runner behind-9"
-says_ "FAIL  $gnp_is $late runner"; left_ ""
-case_ "  and one that was written is not" 1 "~$gnp_is $late" runner apply "at:=create ztd-egress.runner-hosts early"
-case_ "a signal comes while a write runs that is then refused" 1 "FAIL  $gnp_is $late runner" runner apply "at:=create ztd-egress.runner halted"
-if awk 'index($0, "      | cluster stand-in: refused") == 1 { r = NR } /unless the cluster refused it above/ { u = NR } END { exit !(r && r < u) }' <<<"$got"; then
-  passed "  and shows the refusal before it speaks of one"; else not_passed "  and shows the refusal before it speaks of one"; fi
-case_ "the runner's policy is changed after its creation" 1 "FAIL  $gnp_is was changed (generation 2) after this run created it. $by_hand tier/ztd-egress $gnp_is" \
-  runner apply $'at:=create ztd-egress.runner edit\ncreate ztd-egress.runner late'
-left_ "ztd-egress=own ztd-egress.runner=own"
-case_ "  and the edge policy" 1 "FAIL  $np_is was changed (generation 2) after this run created it. $by_hand $np_is" \
-  edge apply $'at:=create xfsc-orce-no-zone-b-edge edit\ncreate xfsc-orce-no-zone-b-edge late'
-left_ "xfsc-orce-no-zone-b-edge=own"
-case_ "  and between the read and the deletion" 1 "FAIL  $gnp_is was changed just before its deletion, and stays. $by_hand tier/ztd-egress $gnp_is" \
-  runner apply $'at:=create ztd-egress.runner late\ndelete ztd-egress.runner label'
-left_ "ztd-egress=own ztd-egress.runner=own"
-case_ "somebody adds a policy to the tier just before it is removed" 1 \
-  "FAIL  policies were added to tier/ztd-egress before it was removed, and are there without their tier: GlobalNetworkPolicy/guest. Reconcile them by hand" \
-  runner apply $'at:=create ztd-egress.runner late\ndelete ztd-egress guest'
-left_ "guest=other"
-case_ "the tier holds somebody else's staged policy" 1 "FAIL  tier/ztd-egress holds policies that are not of this run: StagedGlobalNetworkPolicy/guest. $by_hand tier/ztd-egress" \
-  runner apply $'at:=create ztd-egress.runner staged\ncreate ztd-egress.runner late'
 left_ "ztd-egress=own"
+case_ "a first one while it undoes a write that failed" 1 "$done_" runner apply \
+  $'at:=create ztd-egress.runner late\ndelete ztd-egress.runner group-TERM'
+left_ "ztd-egress=own"
+for posix in "" POSIXLY_CORRECT=1; do for signal in INT HUP; do   # not TERM: kubectl ends by it all the same
+  case_ "$signal to the group at every request of the undoing${posix:+, in POSIX mode}" 1 "note  $gnp_is removed again" runner apply ${posix:+"$posix"} \
+    $'at:=create ztd-egress.runner late\nread ztd-egress.runner every-group-'"$signal"$'\ndelete ztd-egress.runner every-group-'"$signal"
+  says_ "$kept"; left_ "ztd-egress=own"
+done; done
 staged='{"items": [{"kind": "StagedNetworkPolicy", "metadata": {"name": "guest"}, "spec": {"tier": "ztd-egress"}}]}'
 case_ "  and withdraw leaves that tier" 1 "FAIL  the tier holds policies that are not of this part, and stays: StagedNetworkPolicy/guest" runner withdraw "tiers=$tier" "staged.json:=$staged"
 case_ "  or when its kinds cannot be read" 1 "FAIL  what else the tier holds could not be read, so it stays" runner withdraw "tiers=$tier" "staged.json:=broken"
@@ -627,19 +781,27 @@ unread_() { # unread_ <what> <exit status> <what stderr must say> <what is left>
   if [ "$rc" = "$2" ] && grep -qF -- "$3" "$work/stderr" && grep -qF "ok    tier/ztd-egress written" "$work/read"; then passed "$1"; else not_passed "$1: expected exit $2 and on stderr: $3"; fi
   left_ "$4"
 }
-all_own="ztd-egress=own ztd-egress.runner=own ztd-egress.runner-hosts=own"
 unread_ "nobody reads the output: the part is finished" 0 "$whole" "$all_own" ""
-unread_ "  a write fails" 1 "note  tier/ztd-egress removed again" "" "create ztd-egress.runner-hosts early"
-unread_ "  a signal comes" 1 "note  tier/ztd-egress removed again" "" "create ztd-egress.runner signal-INT"
+unread_ "  a write fails" 1 "$kept" "ztd-egress=own" "create ztd-egress.runner-hosts early"
+unread_ "  a signal comes" 1 "$kept" "ztd-egress=own" "create ztd-egress.runner signal-INT"
 for signal in "" signal-INT; do   # the same without the error output: a kubectl that writes to it would die
   files_; echo "create ztd-egress.runner ${signal:-warn}" >"$work/fix/at"
   run_ apply runner 2>&1 | sed '/^ok    tier.ztd-egress written$/q' >"$work/read" || true
   got="$(cat "$work/read")"
-  says_ "ok    tier/ztd-egress written"; if [ -n "$signal" ]; then left_ ""; else left_ "$all_own"; fi
+  says_ "ok    tier/ztd-egress written"; if [ -n "$signal" ]; then left_ "ztd-egress=own"; else left_ "$all_own"; fi
 done
 # Read by nobody from the start: it ends before anything is written, or is whole.
 files_; run_ apply runner 2>/dev/null | true || true
 got=""; case "$(jq '.items | map(select(.metadata.uid != null)) | length' "$work/fix/global.json")" in 0|2) passed "nobody reads from the start: none or all" ;; *) not_passed "nobody reads from the start: none or all" ;; esac
+
+echo "== no kubectl reads the caller's preferences"
+for command in "policy.sh check runner" "policy.sh apply runner" "policy.sh apply edge" "policy.sh withdraw runner" "policy.sh withdraw edge" "sa-role.sh plan"; do for set in "" KUBERC=/elsewhere/kuberc; do
+  files_; echo "create ztd-egress.runner-hosts early" >"$work/fix/at"
+  read -r script mode part <<<"$command"
+  got="$(run_ "$mode" "$part" ${set:+"$set"} 2>&1)" || true
+  if [ -e "$work/fix/preferences" ]; then not_passed "$command${set:+, with a KUBERC of the caller}: $(head -1 "$work/fix/preferences")"; else passed "$command${set:+, with a KUBERC of the caller}"; fi
+done; done
+script=""
 
 echo "== the errors of kubectl, as they come"
 for mode in check apply; do
@@ -665,13 +827,34 @@ marks_ "what it says after a signal to the whole group is shown" 3 $'      | bef
 # shellcheck disable=SC2016  # the variables are the inner shell's own
 got="$( { bash -c '. "$1"; quoting bash -c "for _ in 1 2 3 4; do /bin/sleep 0.2; echo one >&2 || exit 9; done; exit 4" 2>&1; echo "exit=$?" >&3' marks "$here/quoting.sh" | true; } 3>&1)" || true
 if [ "${got##*exit=}" = 4 ]; then passed "it can go on saying things when nobody reads them"; else not_passed "it can go on saying things when nobody reads them"; fi
+# In POSIX mode Bash names the signals otherwise where a script asks what it ignores.
 # shellcheck disable=SC2016  # the variables are the inner shells' own
-for signal in INT TERM HUP; do
-  got="$(bash -c '. "$1"; trap "" "$2"; x="$(quoting bash -c "kill -$2 \$\$; echo goes on >&2" 2>&1)"; echo "$x, $?"; quoting bash -c "kill -$2 \$\$; echo goes on >&2"' marks "$here/quoting.sh" "$signal" 2>&1; echo "exit=$?")"
-  if [ "$got" = $'      | goes on, 0\n      | goes on\nexit=0' ]; then passed "a command goes on ignoring $signal where the caller ignores it"; else not_passed "a command goes on ignoring $signal where the caller ignores it"; fi
-  got="$(bash -c '. "$1"; trap : "$2"; quoting bash -c "kill -$2 \$\$; echo goes on >&2"' marks "$here/quoting.sh" "$signal" 2>&1; echo "exit=$?")"
-  case "$signal:$got" in INT:exit=130|TERM:exit=143|HUP:exit=129) passed "  and ends by it where the caller does not" ;; *) not_passed "  and ends by it where the caller does not" ;; esac
-done
+for posix in "" POSIXLY_CORRECT=1; do for signal in INT TERM HUP; do
+  mode="${posix:+, in POSIX mode}"
+  got="$(env ${posix:+"$posix"} bash -c '. "$1"; trap "" "$2"; x="$(quoting bash -c "kill -$2 \$\$; echo goes on >&2" 2>&1)"; echo "$x, $?"; quoting bash -c "kill -$2 \$\$; echo goes on >&2"' marks "$here/quoting.sh" "$signal" 2>&1; echo "exit=$?")"
+  if [ "$got" = $'      | goes on, 0\n      | goes on\nexit=0' ]; then passed "a command goes on ignoring $signal where the caller ignores it$mode"; else not_passed "a command goes on ignoring $signal where the caller ignores it$mode"; fi
+  # One signal ignored is not the others, and a handler whose text has the words of an ignored signal is a handler.
+  for caller in 'trap : "$2"' 'trap "" INT TERM HUP; trap - "$2"' 'trap "'"echo '' SIG$signal; echo '' $signal"'" "$2"' 'trap "'"echo"$'\n'"trap -- '' $signal"$'\n'"trap -- '' SIG$signal"$'\n'"echo"'" "$2"'; do
+    got="$(env ${posix:+"$posix"} bash -c '. "$1"; '"$caller"'; quoting bash -c "kill -$2 \$\$; echo goes on >&2"' marks "$here/quoting.sh" "$signal" 2>&1; echo "exit=$?")"
+    case "$signal:$got" in INT:exit=130|TERM:exit=143|HUP:exit=129) passed "  and ends by it where the caller does not: ${caller//$'\n'/; }" ;; *) not_passed "  and ends by it where the caller does not: ${caller//$'\n'/; }" ;; esac
+  done
+done; done
+# A handler taken for an ignored signal shows when the signal comes to the whole group: it would end what prints the last
+# line of the marking, which then waits for a program that keeps the error output open.
+for posix in "" POSIXLY_CORRECT=1; do for signal in INT TERM HUP; do for form in "SIG$signal" "$signal"; do
+  seconds=$SECONDS
+  # shellcheck disable=SC2016  # the variables are the inner shells' own
+  got="$(env ${posix:+"$posix"} bash -c '
+    set -m
+    bash -c '\''. "$1"; trap ": \"$3\"" "$2"; group=$$; export group
+      quoting bash -c "(trap \"\" INT TERM HUP; exec /bin/sleep 20) </dev/null >/dev/null & echo one >&2; /bin/sleep 0.3; kill -$2 -- -\$group; /bin/sleep 5"; echo back'\'' marks "$@" & run=$!
+    set +m; wait "$run"; kill -KILL -- "-$run"' marks "$here/quoting.sh" "$signal" "trap -- '' $form" 2>&1)" || true
+  if [ "$got" = $'      | one\nback' ] && [ $((SECONDS - seconds)) -lt 10 ]; then passed "a handler with the words of an ignored $form is not one${posix:+, in POSIX mode}"
+  else not_passed "a handler with the words of an ignored $form is not one${posix:+, in POSIX mode} ($((SECONDS - seconds)) s)"; fi
+done; done; done
+# shellcheck disable=SC2016  # the variables are the inner shell's own
+got="$(bash -c '. "$1"; said() { local heard="$2"; quoting bash -c "echo one >&2; echo two >&2; exit 5"; }; said "$@"; echo "$?"; cat "$2"' marks "$here/quoting.sh" "$work/heard" 2>&1; echo "exit=$?")"
+if [ "$got" = $'      | one\n      | two\n5\none\ntwo\nexit=0' ]; then passed "what it says is in the file the caller names too"; else not_passed "what it says is in the file the caller names too"; fi
 seconds=$SECONDS
 marks_ "a long line is cut" 0 "      | $(printf '%4000s' "" | tr ' ' '?') [cut]" 'printf "%80000s\n" "" | tr " " "\001" >&2'
 [ $((SECONDS - seconds)) -lt 10 ] || not_passed "  it took $((SECONDS - seconds)) s"
@@ -713,7 +896,7 @@ for signal in INT:130 TERM:143; do
   held_ "a group ${signal%:*}" "${signal#*:}" "${signal%:*} get namespaces" "policy.sh check edge"
   held_ "a group ${signal%:*}" "${signal#*:}" "${signal%:*} get" "sa-role.sh plan"
   held_ "a group ${signal%:*} while it writes" 1 "${signal%:*} create -f" "policy.sh apply edge"
-  says_ "FAIL  interrupted: undoing what this run created"; says_ "note  nothing else that this run created is left"
+  says_ "FAIL  interrupted: undoing what this run created"; says_ "$(unsure_ "$np_is") It is not there now, $arrive $none"
 done
 script=""
 

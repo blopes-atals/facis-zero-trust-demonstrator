@@ -26,7 +26,7 @@ environment. The addresses are given at install and never committed.
 |---|---|
 | `render` | prints the part |
 | `check` | reads the cluster and says whether the part can be applied; also fails on a part left half installed |
-| `apply` | `check`, the writes, then `check-installed`, with one copy of the kubeconfig and one set of values. A write that fails, or INT, TERM or HUP until it ends, undoes what the run created, [with these limits](#when-apply-stops-half-way). Completes a part left half installed; refuses one installed with other values |
+| `apply` | `check`, the writes, then `check-installed`, with one copy of the kubeconfig and one set of values. When the cluster refuses a write, a read before one fails, or INT, TERM or HUP comes until it ends, it removes the policies the run created, and nothing else; a write whose outcome is not known stops it with [everything left](#when-apply-stops-half-way). Completes a part left half installed; refuses one installed with other values |
 | `check-installed` | `check`, and the whole part must be there exactly as rendered |
 | `withdraw` | removes the part from any state, by name, whoever created it, and reads that nothing of it is left |
 
@@ -63,20 +63,47 @@ Take `calicoctl` from the project's release for the cluster's version and compar
 (for v3.30.7 in `scripts/tools/pins.env`: `CALICOCTL_SHA256` for Linux on amd64, `CALICOCTL_DARWIN_ARM64_SHA256` and
 `CALICOCTL_DARWIN_AMD64_SHA256` for a Mac): it gets the administrator's credentials.
 
+`apply` creates with `kubectl`, whose answer gives the object's UID; `calicoctl` gives none. So it writes the tier and its
+policies as Calico stores them (`crd.projectcalico.org/v1`, with the label `projectcalico.org/tier` that `calicoctl` gives a
+policy), while `render` prints `projectcalico.org/v3`. On v3.30.7 what `calicoctl` stores from that rendering has the
+same specification, but for empty rule sides it adds, and keeps the annotations in one of its own. That form belongs to a Calico
+version: **`check` and `apply` of the runner part fail on any minor version but v3.30.** `check-installed` and `withdraw` do not ask for it. `apply` still asks for
+`calicoctl` at the cluster's version, as `withdraw` deletes with it.
+
+`policy.sh` and `sa-role.sh` run `kubectl` with `KUBERC=off`, so your `kubectl` preferences (`~/.kube/kuberc`, or the file `KUBERC` names)
+do not apply: a default there could turn a creation into a dry run, or make a deletion ask first. A policy there on which credential
+plugins may run does not apply either: the plugin that the kubeconfig names for the context runs.
+
 `scripts/verify-orce-runner-egress/verify.sh` rehearses all of this on a throwaway kind cluster, on Linux.
 
 ### When apply stops half way
 
-Each run of `apply` puts a random id of its own in an annotation of what it creates, `ztd.facis.io/apply-run`
-(`calicoctl` keeps it inside the stored object's `projectcalico.org/metadata`). When a write fails, or INT, TERM or HUP
-comes before the run ends (its last check included), it undoes what it created:
+`apply` keeps the UID that the answer to each creation gave. How it stops depends on the write it was at:
 
-- It reads each of its objects back, the last first, and deletes one only if it carries the run's id, its spec was not changed since
-  (its generation is still 1), and it is still the object that was read (its UID and resourceVersion are preconditions of
-  the deletion). So a write that arrived although its answer was lost is undone, and an object that somebody else
-  created or changed meanwhile is not.
-- An object without the id, one that was changed, cannot be read or cannot be removed, or a tier that holds another policy, staged ones
-  included, stops it: nothing more is deleted, and a `FAIL` line names the object and what this run created and leaves.
+- **What every write did is known:** the cluster refused the last one, the read that comes before each write failed, a write failed
+  after its answer had given the UID, or a signal (INT, TERM or HUP, its last check included) came when every write had given its
+  UID. The policies this run created are removed, the last first. Each is deleted only if it has the UID of its creation, its
+  specification was not changed since (its generation is still 1), and it is still as it was read (its UID and resourceVersion are
+  preconditions of the deletion).
+- **Its outcome is not known:** the answer was lost, a signal came before it, or the error is no proof. Then **nothing is
+  deleted**, as the write may have been stored or still arrive, and a policy needs its tier. A `FAIL` line names the object, whether
+  it is there now and with this run's id, and what is there of the others the run created. Run `check` for the part again some minutes
+  later, before a `withdraw`: a policy that arrives after one is without its tier. When you know whose the objects are, `apply` completes the part and `withdraw` removes it.
+- Only four answers prove that nothing was stored: `Forbidden`, `Invalid`, `BadRequest` and `Unauthorized`, to a request
+  sent once. Anything else counts as not known: `AlreadyExists`, as `kubectl` repeats a request by itself after some answers
+  and may then meet its own object, a timeout, an internal error, a connection that breaks or was never made, a
+  webhook that gives no reason.
+- **`apply` never deletes the tier.** The cluster does not tie a policy to its tier: it deletes a tier that still has policies, and
+  takes a policy whose tier is not there, so no order of reads would make that deletion safe. Once the policies are removed it
+  reads the tier, and says what it found:
+  - the one this run created, its specification unchanged and no policy in it: it changes nothing. `apply` again completes the part from
+    it, `withdraw` removes it;
+  - with policies in it, which are not of this run, staged ones included: a `FAIL` line names them. They need the tier, so leave it; find
+    out whose they are first;
+  - gone, changed, replaced by another, or not readable: a `FAIL` line says which. Reconcile it by hand, as a policy below.
+- An object in the place of the one this run created, one that was changed, cannot be read or cannot be removed stops it:
+  nothing more is deleted, and a `FAIL` line names the object, and the others this run created with their UIDs and what a read finds
+  there at that moment.
   Look at who created what is there, and decide by hand. Do not start with `withdraw`, which removes by name, whoever
   created the object.
 - It ignores further INT, TERM and HUP while it undoes, says so, and gives up on a cluster that does not answer, so it
@@ -86,14 +113,14 @@ comes before the run ends (its last check included), it undoes what it created:
 
 What it cannot guarantee:
 
-- **A write whose answer was lost may still arrive.** The run looks for it for six seconds, then names it in a `FAIL` line and ends:
-  unless the line above says that the cluster refused it, the policy may be in force later, a policy of the runner part
-  without its tier. Run `check` for the part again some minutes later: it says what is there.
-- **Somebody else's policy can enter the tier between the last read and the tier's deletion.** The tier is read again after
-  it, and a `FAIL` line names the policies that are left without it; one added later still is not seen.
 - **A change to labels or annotations alone does not raise the generation:** one made before the object is read back is
   deleted with it. A change of the object between the read and its deletion does stop it.
-- **The id is no secret.** Who can read the object can copy the annotation, and what carries it is taken for this run's.
+- **The id of the run is only a hint.** Each run puts a random one in an annotation of what it creates, `ztd.facis.io/apply-run`. Who
+  can read the object can copy it, so it decides nothing: an object that carries it and has another UID is not deleted.
+- **A refusal is taken from what `kubectl` says.** Something in front of the API server that answered 403 to a request it had
+  passed on would be taken for one.
+- **`withdraw` does delete the tier,** after it read that no other policy is in it: one that enters between that read and the
+  deletion is left without its tier. Run it when nobody else is writing Calico policies.
 - **A signal to the script alone waits for the request that is running,** and before the undoing starts a request has no
   timeout: on a cluster that does not answer, a TERM or HUP may seem to do nothing. Ctrl-C in a terminal, or a signal to
   the whole process group, ends the request too. This holds for the other commands as well.

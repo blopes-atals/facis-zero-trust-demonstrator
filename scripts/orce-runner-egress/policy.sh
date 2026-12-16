@@ -7,18 +7,27 @@
 #   policy.sh render <part>           prints the part with the values below filled in
 #   policy.sh check <part>            reads the cluster and says whether the part can be applied there
 #   policy.sh apply <part>            the same check, the writes, then check-installed, all with one copy of
-#                                     the kubeconfig and one rendering; a failed write, or INT, TERM or HUP
-#                                     until it ends, undoes what this run created, and nothing else. Completes
-#                                     a part that was left half applied
+#                                     the kubeconfig and one rendering. It removes the policies this run created, and
+#                                     nothing else, when the cluster refuses a write, the read before a write fails,
+#                                     a write fails after it gave its UID, or INT, TERM or HUP comes until it ends. A
+#                                     write whose outcome is not known stops it with nothing removed. Completes a part
+#                                     that was left half applied
 #   policy.sh check-installed <part>  the same check, and the whole part must be there as rendered
 #   policy.sh withdraw <part>         removes it from any state, whole or partial, and reads that it is gone
 #
 # Only apply and withdraw write. Exit 1 when a line says FAIL or a write failed.
 #
-# apply puts an id of its own run in an annotation of what it creates (ztd.facis.io/apply-run), and undoes by that
-# id, not by name: an object that somebody else created or changed meanwhile, or that cannot be read, stops the undoing,
-# and the output says what to reconcile by hand. What it cannot know, such as whether a write that failed still
-# arrives, is in the README of the part. withdraw removes by name, whoever created the object.
+# apply keeps the UID that the answer to each creation gave, and removes an object only while it is the one with that
+# UID, unchanged. One that somebody else put in its place, that was changed or that cannot be read stops the undoing,
+# and so does a creation that gave neither a UID nor a refusal: then nothing at all is removed, as it may still
+# arrive, and the output says what to reconcile by hand. apply never removes the tier, as the cluster lets it go from
+# under a policy. It reads it, and says what is there: only the tier this run created, unchanged and with no policy in
+# it, changes nothing and is one that apply again can go on from. The id of the run, in an annotation of what it
+# creates (ztd.facis.io/apply-run), is a hint for the operator and decides nothing. The limits are in the README
+# of the part. withdraw removes by name, whoever created the object.
+#
+# apply creates with kubectl, whose answer has the UID. It writes the tier and its policies as Calico v3.30 stores them
+# (crd.projectcalico.org/v1), not as render prints them, so check and apply of the runner part fail on another minor version.
 #
 # The checks refuse what they do not know: another tier, another policy Calico enforces on egress, another
 # egress policy for ORCE's pods (edge). One provider policy is known, cluster-node-firewall, and only when
@@ -33,7 +42,8 @@
 #   HOST_ENDPOINTS     runner: yes also refuses the nodes and their host-network pods, through the
 #                      provider's host endpoints; no leaves them, and the checks fail. Required
 #   ZONE_B_EDGE_CIDR   edge: the address of zone B's public entry as a /32; never commit it
-#   CALICOCTL          runner, apply and withdraw: the calicoctl to use, at the cluster's Calico version
+#   CALICOCTL          runner, apply and withdraw: the calicoctl to use, at the cluster's Calico version. withdraw
+#                      deletes with it; apply only makes sure that a withdraw can follow
 #   REHEARSAL          1 accepts addresses that are not public, and leaves nodes and NodePort uncovered with a note
 #                      instead of a FAIL. On a cluster it is refused unless every node is one of the kind cluster of
 #                      scripts/verify-orce-runner-egress
@@ -42,6 +52,7 @@
 # ORCE is the one that calls the runner: the Deployment xfsc-orce in xfsc-orce-dev. It is fixed here, so a value
 # left in the environment cannot make a policy for the cluster's other ORCE. Only on that kind cluster, with
 # REHEARSAL=1, may ORCE_NAMESPACE and ORCE_LABEL (key=value) name another; render never takes one.
+# The caller's kubectl preferences (kuberc) are not read, with KUBERC=off: a default there could make a creation a dry run.
 # Needs jq 1.6 or later and kubectl, for everything but render, and Bash 4.4 or later for all of it: the Bash 3.2
 # of macOS cannot run it (brew install bash).
 # First, as an older Bash cannot parse what follows.
@@ -49,6 +60,7 @@ if ((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] < 404)); then
   echo "policy.sh: needs Bash 4.4 or later, and this is $BASH_VERSION: on macOS, brew install bash, and have it first on PATH" >&2; exit 2
 fi
 set -euo pipefail
+export KUBERC=off   # for every kubectl; one older than these preferences does not look at it
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 die() { echo "policy.sh: $*" >&2; exit 2; }
@@ -195,8 +207,8 @@ jq_version="$(jq --version 2>/dev/null)" || die "needs jq 1.6 or later, and ther
 case "$jq_version" in jq-1.[6-9]*|jq-1.[1-9][0-9]*|jq-[2-9]*) ;; *) die "needs jq 1.6 or later, found $jq_version" ;; esac
 work="$(mktemp -d)"
 # The copy of the kubeconfig goes however often a signal comes, but for SIGKILL: a Bash without these traps can end at the
-# second one before its EXIT trap has run. No test covers the one for INT: the EXIT trap does for a single INT, and a
-# flood can hang Bash itself.
+# second one before its EXIT trap has run. They also end the run: without them it would go on after a signal that ended
+# one command. policy_test.sh has each signal once, and again and again; INT only once, as a flood of it can hang Bash itself.
 clean() { trap '' INT TERM HUP; rm -rf "${work:?}"; }
 trap clean EXIT
 trap 'clean; exit 130' INT; trap 'clean; exit 143' TERM; trap 'clean; exit 129' HUP
@@ -623,6 +635,10 @@ $ENV as $env | $env.PART as $part | $env.PHASE as $phase | $env.ORCE_NAMESPACE a
      | (if $env.HOST_ENDPOINTS == "yes" then [$endpoints[] | select(labels_of[$ROLE[0]] == $ROLE[1]) | .spec.node] else [] end) as $covered
      | [$nodes[0].items[] | .metadata.name] | unique as $nodenames
      | line(($cani | words | last) == "yes"; "Calico \($calicoversion[0].spec.calicoVersion | pyrepr): its agent may read tiers"),
+       # apply writes Calico's stored form, shown to be what calicoctl writes on this minor version only.
+       (if $phase == "installed" then empty else
+          ($calicoversion[0].spec.calicoVersion | pyrepr) as $version
+          | line($version | test("^v3\\.30\\."); "Calico is a v3.30, in whose stored form apply writes the part"; [$version | select(test("^v3\\.30\\.") | not)]) end),
        (if $env.HOST_ENDPOINTS == "yes" then
           [$endpoints[] | select(labels_of[$ROLE[0]] != $ROLE[1]) | "\(.spec.node | pyrepr): \(.metadata.name) is without the label"] | sort as $bare_ones
           # Felix as it runs: one per calico-node pod, and the template the next ones are made from. Felix runs in
@@ -766,36 +782,70 @@ stamp=ztd.facis.io/apply-run run="$(od -An -N16 -tx1 /dev/urandom | tr -d '[:spa
 echo "== check"
 check apply || { echo "FAIL  nothing was written"; exit 1; }
 echo "== apply"
-# One file per object of the rendering, with the id, named <kind>_<name>.yaml as the loop below expects.
+# One file per object of the rendering, with the id, named <kind>_<name>.yaml as file_of says. Calico's are in its stored
+# form: the version it is stored under, and on a policy the label that calicoctl gives it, without which calicoctl
+# deletes the tier from under it.
 awk -v dir="$work" -v id="  annotations: {\"$stamp\": \"$run\"}" '
   function flush() { if (doc != "") { file = dir "/" tolower(kind) "_" name ".yaml"; print doc > file; close(file) } doc = kind = name = "" }
   $0 == "---" { flush(); next }
+  $0 == "apiVersion: projectcalico.org/v3" { $0 = "apiVersion: crd.projectcalico.org/v1" }
   kind == "" && /^kind: [^[:space:]]+$/ { kind = substr($0, 7) }
-  name == "" && /^  name: [^[:space:]]+$/ { name = substr($0, 9); $0 = $0 "\n" id }
+  name == "" && /^  name: [^[:space:]]+$/ {
+    name = substr($0, 9); $0 = $0 "\n" id
+    if (kind == "GlobalNetworkPolicy") $0 = $0 "\n  labels: {\"projectcalico.org/tier\": \"ztd-egress\"}"
+  }
   { doc = doc == "" ? $0 : doc "\n" $0 }
   END { flush() }' "$work/render.yaml"
-# author <kind/name>: prints the UID and the resourceVersion of the object when this run created it, "changed ..." when
-# it was changed since, "other" when this run did not create it, nothing when it is not there; fails when that cannot
-# be read
-author() {
+# file_of <kind/name>: its files, without their ending: .yaml is what is written, .uid what the answer gave, .said the errors
+file_of() { echo "$work/${1%%/*}_${1#*/}"; }
+write() { # write <kind/name>: creates it. A field that the cluster does not know is an error, and so nothing is left out
+  local file heard
+  file="$(file_of "$1")" heard="$file.said"
+  # Straight into the file: a signal that comes with the answer cannot lose the UID. with_retry is the file of kubectl's
+  # client that says when a request is sent a second time, which kubectl does by itself after some answers.
+  k create -f "$file.yaml" --validate=strict --vmodule=with_retry=4 -o jsonpath='{.metadata.uid}' >"$file.uid"
+}
+re_uid="^[${digit}abcdef]{8}(-[${digit}abcdef]{4}){3}-[${digit}abcdef]{12}\$"
+uid_of() { # uid_of <kind/name>: the UID that the answer to its creation gave, whatever the status; nothing without one
+  local uid=""
+  read -r uid 2>/dev/null <"$(file_of "$1").uid" || true
+  if [[ "$uid" =~ $re_uid ]]; then echo "$uid"; fi
+}
+# refused <kind/name>: whether the API server refused to create it, so that nothing was stored and nothing can arrive.
+# Four of its reasons say so, each read from the first line of the error in the form kubectl gives it, which names this
+# run's own file, or the object: what a message holds comes after it. Any other reason is no proof. AlreadyExists may
+# be about what this very write stored, as kubectl repeats one; a request sent again has a line on that first.
+refused() {
+  local line="" from file invalid="\"${1#*/}\" is invalid"
+  file="$(file_of "$1")" from="error when creating \"$file.yaml\": "
+  IFS= read -r line 2>/dev/null <"$file.said" || true
+  case "$line" in
+    "Error from server (Forbidden): $from"*|"Error from server (BadRequest): $from"*) ;;
+    "error: You must be logged in to the server ($from"*) ;;   # Unauthorized
+    "The request is invalid: $from"*) ;;                      # Invalid, without and with the object's kind and name
+    "The "*) line="${line#The }"; [[ "${line#* }" == "$invalid" || "${line#* }" == "$invalid: "* ]] ;;
+    *) return 1 ;;
+  esac
+}
+# look <kind/name>: prints the UID, the generation and the resourceVersion of the object that is there, and whether it
+# carries this run's id (yes or no); nothing when there is none; fails when that cannot be read
+look() {
   local object
   object="$(there "$1" json)" || return 1
   [ -n "$object" ] || return 0
-  # calicoctl keeps an object's annotations inside one of the stored object's. Each change but one to the metadata
-  # raises the generation, which is 1 at the creation.
-  jq -er --arg part "$part" --arg stamp "$stamp" --arg run "$run" '
+  # What calicoctl writes has its annotations inside one of the stored object's.
+  jq -er --arg stamp "$stamp" --arg run "$run" '
     (.metadata.annotations // {}) as $notes
-    | (if $part == "edge" then $notes else $notes["projectcalico.org/metadata"] // "{}" | fromjson | .annotations // {} end) as $notes
-    | if $notes[$stamp] != $run then "other"
-      elif .metadata.generation != 1 then "changed (generation \(.metadata.generation))"
-      else .metadata | [.uid, .resourceVersion] | select(all(.[]; type == "string" and . != "")) | join(" ") end' <<<"$object"
+    | any($notes, ($notes["projectcalico.org/metadata"] // "{}" | try (fromjson | .annotations) catch null); type == "object" and .[$stamp] == $run) as $ours
+    | .metadata | [.uid, (.generation | tostring), .resourceVersion] | select(all(.[]; type == "string" and test("^[^ ]+$")))
+    | join(" ") + (if $ours then " yes" else " no" end)' <<<"$object"
 }
 erase() { # erase <kind/name> <UID> <resourceVersion>: deletes the object only while it is the one with both
   local path=/apis/crd.projectcalico.org/v1
   case "$1" in
-    tier/*) path+=/tiers ;;
     globalnetworkpolicy/*) path+=/globalnetworkpolicies ;;
     networkpolicy/*) path="/apis/networking.k8s.io/v1/namespaces/$ORCE_NAMESPACE/networkpolicies" ;;
+    *) return 1 ;;
   esac
   jq -cn --arg uid "$2" --arg version "$3" '{kind: "DeleteOptions", apiVersion: "v1", preconditions: {uid: $uid, resourceVersion: $version}}' |
     k delete --raw "$path/${1#*/}" -f - >/dev/null
@@ -803,51 +853,82 @@ erase() { # erase <kind/name> <UID> <resourceVersion>: deletes the object only w
 # From the first write to the end, all that is said goes through say: to the run's own output, whatever the command that
 # a signal interrupts had it redirected to, or to its error output when nobody reads the first any more.
 say() { put "$1" 3 4; }
-asks() { "$@" || "$@" || "$@"; }   # a TERM sent to the whole process group ends kubectl, though undo ignores it
-written=() pending=""
-# undo <why>: removes what this run created, the last first, and ends the run. It goes by what the cluster holds, never
-# by how a write ended, and stops at the first object whose author it cannot tell, or that is not as this run wrote it.
+asks() { "$@" || "$@" || "$@"; }   # a TERM sent to the whole process group ends kubectl, though undo ignores it (quoting.sh)
+written=()
+as_read() { # as_read <kind/name ...>: each object this run created with its UID, and what a read finds there now
+  local object uid is all=""
+  for object in "$@"; do
+    uid="$(uid_of "$object")"
+    is="$(asks look "$object")" || is=unread
+    case "$is" in
+      "") is="gone" ;;
+      unread) is="could not be read" ;;
+      "$uid 1 "*) is="there, its spec unchanged" ;;
+      "$uid "*) is="there, changed since" ;;
+      *) is="gone, with another object in its place" ;;
+    esac
+    all+="${all:+; }$object (UID $uid): $is"
+  done
+  echo "$all"
+}
+leave() { # leave <why> <kind/name ...>: ends the run, with what is there of the other objects it created
+  local rest="Nothing else that this run created is left"
+  [ $# = 1 ] || rest="Also created by this run, as read now: $(as_read "${@:2}")"
+  say "FAIL  $1: reconcile it by hand. $rest"
+  say "      look at who created what is there first: withdraw removes by name, whoever created it"
+  exit 1
+}
+# undo <why>: removes the policies this run created, the last first, and ends the run. What it created is what it has the
+# UID of. The tier stays: the cluster deletes one that still has policies, so no read before that is proof enough. It is
+# read all the same, to say what is there.
 undo() {
-  local i object is now others left why try late=""
+  local i last object it uid is now version others
   trap '' INT TERM HUP
   limit=(--request-timeout=10s)
   say "FAIL  $1: undoing what this run created. INT, TERM and HUP are ignored until that ends; it gives up on a cluster that does not answer"
-  for ((i = ${#written[@]} - 1; i >= 0; i--)); do
-    object="${written[$i]}" left="${written[*]:0:i}" others=""
-    for try in 1 2 3 4; do   # a write without an answer may take a moment to arrive
-      is="$(asks author "$object")" || is=unread
-      [ -z "$is" ] && [ "$object" = "$pending" ] && [ "$try" -lt 4 ] || break
-      sleep 2
-    done
-    if [ -z "$is" ]; then
-      [ "$object" != "$pending" ] || { late="$object"; say "FAIL  $object is not there, but unless the cluster refused it above, its write may still arrive after this run: look again later with check $part, which says what of the part is there"; }
-      continue
-    elif [ "$is" = unread ]; then why="$object could not be read, so whether this run created it is not known"
-    elif [ "$is" = other ]; then why="$object is there, and this run did not create it"
-    elif [ "${is%% *}" = changed ]; then why="$object was $is after this run created it" left="${left:+$left }$object"
-    elif [ "$object" = tier/ztd-egress ] && ! others="$(asks in_tier)"; then why="what else $object holds could not be read" left="$object"
-    elif [ -n "$others" ]; then why="$object holds policies that are not of this run: ${others% }" left="$object"
+  last=$((${#written[@]} - 1))
+  if [ "$last" -ge 0 ] && [ -z "$(uid_of "${written[$last]}")" ]; then   # only the last write can be without one
+    object="${written[$last]}"
+    if refused "$object"; then say "note  the cluster refused $object: that write stored nothing"
     else
-      for try in 1 2 3; do
-        erase "$object" "${is% *}" "${is#* }" || true   # whether it went is read, not taken from the answer
-        now="$(asks author "$object")" || now=unread
+      is="$(asks look "$object")" || is=unread
+      case "$is" in
+        "") is="It is not there now" ;;
+        unread) is="It could not be read" ;;
+        *" yes") is="It is there now, with this run's id" ;;
+        *) is="It is there now, without this run's id" ;;
+      esac
+      leave "whether $object was stored is not known, as the cluster gave neither its UID nor a refusal that proves it was not. $is, and the write may still arrive, so nothing was deleted; check says later whether it did" "${written[@]:0:last}"
+    fi
+    last=$((last - 1))
+  fi
+  for ((i = last; i >= 0; i--)); do
+    object="${written[$i]}" uid="$(uid_of "${written[$i]}")" it="${written[$i]} (UID $uid)"
+    is="$(asks look "$object")" || is=unread
+    now="$is"
+    if [ "$object" != tier/ztd-egress ] && [[ "$is" == "$uid 1 "* ]]; then
+      version="${is#"$uid 1 "}" version="${version% *}"
+      for _ in 1 2 3; do
+        erase "$object" "$uid" "$version" || true   # whether it went is read, not taken from the answer
+        now="$(asks look "$object")" || now=unread
         [ "$now" = "$is" ] || break
       done
-      case "$now" in
-        "") say "note  $object removed again${late:+, though $late may still arrive, then without it}"
-          [ "$object" = tier/ztd-egress ] || continue
-          others="$(asks in_tier)" || { say "FAIL  whether a policy was added to $object before it was removed could not be read: look for one"; continue; }
-          [ -z "$others" ] || say "FAIL  policies were added to $object before it was removed, and are there without their tier: ${others% }. Reconcile them by hand"
-          continue ;;
-        unread) why="$object could not be read after its deletion" ;;
-        other) why="$object is there again, and this run did not create it" ;;
-        "$is") why="$object could not be removed again" left="${left:+$left }$object" ;;
-        *) why="$object was changed just before its deletion, and stays" left="${left:+$left }$object" ;;
-      esac
+      [ "$now" != "$is" ] || leave "$it could not be removed again. Nothing more was deleted" "${written[@]:0:i}"
     fi
-    say "FAIL  $why. Nothing more was deleted: reconcile it by hand. Created by this run and left: ${left:-nothing}"
-    say "      look at who created what is there first: withdraw removes by name, whoever created it"
-    exit 1
+    case "$now" in
+      unread) leave "$it could not be read, so whether it is still the one this run created is not known. Nothing more was deleted" "${written[@]:0:i}" ;;
+      "$uid 1 "*)
+        [ "$object" = tier/ztd-egress ] || leave "$it was changed just before its deletion, and stays. Nothing more was deleted" "${written[@]:0:i}"
+        others="$(asks in_tier)" || leave "$it stays, and which policies are in it could not be read"
+        [ -z "$others" ] || leave "$it stays, and holds policies that are not of this run, which need it: ${others% }"
+        say "note  $it stays. As read now it is the one this run created, its spec unchanged, with no policy in it, so it changes nothing: apply again completes the part, withdraw removes it" ;;
+      "$uid "*) now="${now#"$uid "}"
+        leave "$it was changed (generation ${now%% *}) after this run created it. Nothing more was deleted" "${written[@]:0:i}" ;;
+      ?*) leave "$object is there, but is not the one this run created, which had the UID $uid. Nothing more was deleted" "${written[@]:0:i}" ;;
+      "") if [ "$object" = tier/ztd-egress ]; then leave "$it is not there any more, and this run did not remove it"
+        elif [ -n "$is" ]; then say "note  $object removed again"
+        else say "note  $object is gone already"; fi ;;
+    esac
   done
   say "note  nothing else that this run created is left"
   exit 1
@@ -856,13 +937,12 @@ undo() {
 trap '' PIPE
 trap 'undo interrupted' INT TERM HUP
 for object in "${objects[@]}"; do
-  file="$work/${object%%/*}_${object#*/}.yaml"
-  [ -f "$file" ] || continue
+  [ -f "$(file_of "$object").yaml" ] || continue
   found="$(there "$object")" || undo "$object could not be read"
   if [ -n "$found" ]; then say "note  $object is there already, and is not written"; continue; fi
-  written+=("$object") pending="$object"   # before the write: one that fails may still have arrived
-  if [ "$part" = edge ]; then k create -f "$file" >/dev/null; else calico create -f "$file" >/dev/null; fi || undo "$object was not written"
-  pending=""
+  written+=("$object")   # before the write: how it ended, undo reads from its files
+  write "$object" || undo "the write of $object failed"
+  [ -n "$(uid_of "$object")" ] || undo "the answer to the write of $object has no UID"
   say "ok    $object written"
 done
 say "== check-installed"
