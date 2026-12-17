@@ -101,7 +101,8 @@ admission:
     managedBy: argocd
 # The time limits are longer than the defaults (3 s, 2 s, 1 s): a first verification needs about 16
 # registry requests and does not finish within 1 s (docs/evidences/zone-b-admission-timeouts). They are set
-# on the live releases with scripts/admission/timeouts.sh 10 8 6.
+# on the live releases with scripts/admission/timeouts.sh 10 8 6, before this layout is adopted: an upgrade of
+# the umbrella would change all three at once.
 gatekeeper:
   replicas: 2
   validatingWebhookTimeoutSeconds: 10

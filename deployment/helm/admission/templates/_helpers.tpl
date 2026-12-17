@@ -32,8 +32,8 @@ app.kubernetes.io/instance: admission
 {{- end -}}
 {{- /* The provider must answer before Gatekeeper gives up, or a slow verification is lost. */ -}}
 {{- $own := .Values.requestTimeout | toString -}}
-{{- if not (regexMatch "^[1-9][0-9]*s$" $own) -}}
-{{- fail (printf "requestTimeout must be whole seconds such as 1s, not %s" $own) -}}
+{{- if not (regexMatch "^[1-9][0-9]?s$" $own) -}}
+{{- fail (printf "requestTimeout must be whole seconds, 1s to 99s, not %s" $own) -}}
 {{- end -}}
 {{- if ge (trimSuffix "s" $own | int) (int .Values.provider.timeoutSeconds) -}}
 {{- fail (printf "requestTimeout (%s) must be shorter than provider.timeoutSeconds (%d)" $own (int .Values.provider.timeoutSeconds)) -}}

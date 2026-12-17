@@ -33,10 +33,10 @@
 # trust.allowedDigests and the ztd-allowed-repositories constraint's allowedDigests.
 #
 # WEBHOOK_TIMEOUT, PROVIDER_TIMEOUT and VERIFIER_TIMEOUT are the admission time limits in whole seconds,
-# each shorter than the one before. A zone that has other limits than the defaults must be given them on
-# every run without RESTORE=1, like every input here; with RESTORE=1 only WEBHOOK_TIMEOUT is read, and only
-# needed when the webhook was removed before the settings were read. To change the limits of a running
-# zone use scripts/admission/timeouts.sh, which does it in a safe order.
+# each shorter than the one before. On an installed zone they must be the limits it has, or nothing is
+# changed: scripts/admission/timeouts.sh changes them, in a safe order. With RESTORE=1 they are read only
+# where the snapshot has none: WEBHOOK_TIMEOUT when the webhook was removed before it was taken (break-glass),
+# and the first two when it is from before the limits were recorded.
 #
 # The standalone layout. A zone whose zone file sets admission.install has the umbrella layout
 # instead - one release gatekeeper of deployment/helm/ztd, installed by scripts/install-zone/install.sh -
@@ -90,13 +90,31 @@ else
      trust: {repositories: [$repository], publicKeys: $keys, allowedDigests: $allowed}}' > "$provider_file"
 fi
 
-# The webhook's limit goes to the Gatekeeper release, the other two are in the provider's values; the
-# provider chart checks that its own two are in order. A snapshot from before the limits were in it holds
-# the defaults.
-webhook_timeout=$(jq -r --arg w "${WEBHOOK_TIMEOUT:-}" '.webhookTimeoutSeconds // (if $w == "" then 3 else ($w | tonumber) end)' "$provider_file")
-if [ "$webhook_timeout" -le "$(jq -r '.provider.timeoutSeconds // 2' "$provider_file")" ] || [ "$webhook_timeout" -gt 30 ]; then
-  echo "the webhook's time limit ($webhook_timeout s) must be longer than the provider's and at most 30 s; set WEBHOOK_TIMEOUT" >&2
+# The three time limits, checked before anything is changed. The webhook's goes to the Gatekeeper release, the
+# other two are in the provider's values.
+limit() { # <filter> <value when the file has none>
+  jq -r --arg d "$2" "($1) // \$d | tostring | sub(\"s$\"; \"\")" "$provider_file"
+}
+webhook_timeout=$(limit .webhookTimeoutSeconds "${WEBHOOK_TIMEOUT:-3}")
+provider_timeout=$(limit .provider.timeoutSeconds "${PROVIDER_TIMEOUT:-2}")
+verifier_timeout=$(limit .requestTimeout 1)
+for n in "$webhook_timeout" "$provider_timeout" "$verifier_timeout"; do
+  [[ "$n" =~ ^[1-9][0-9]?$ ]] || { echo "the time limits must be whole seconds, not '$n'" >&2; exit 2; }
+done
+if [ "$verifier_timeout" -ge "$provider_timeout" ] || [ "$provider_timeout" -ge "$webhook_timeout" ] || [ "$webhook_timeout" -gt 30 ]; then
+  echo "the time limits must satisfy verifier < provider < webhook <= 30, read $verifier_timeout, $provider_timeout, $webhook_timeout; set WEBHOOK_TIMEOUT, PROVIDER_TIMEOUT and VERIFIER_TIMEOUT (timeouts.sh show)" >&2
   exit 2
+fi
+jq --argjson p "$provider_timeout" '.provider.timeoutSeconds = $p' "$provider_file" > "$provider_file.new" && mv "$provider_file.new" "$provider_file"
+if [ -n "$(kubectl -n gatekeeper-system get deploy ztd-admission-provider --ignore-not-found -o name)" ]; then
+  if installed=$(admission_timeouts 2>/dev/null); then
+    # A removed webhook has no limit to compare.
+    jq -e --argjson w "$webhook_timeout" --argjson p "$provider_timeout" --arg v "${verifier_timeout}s" \
+      '(.webhook // $w) == $w and .provider == $p and .requestTimeout == $v' <<<"$installed" >/dev/null ||
+      { echo "the installed time limits are $(jq -r '"\(.webhook), \(.provider), \(.requestTimeout)"' <<<"$installed") (webhook, provider, verifier), not $webhook_timeout, $provider_timeout, ${verifier_timeout}s; nothing was changed. Pass the installed ones, or change them first with scripts/admission/timeouts.sh" >&2; exit 2; }
+  else
+    echo "the installed time limits could not be read: not compared" >&2
+  fi
 fi
 
 # The webhook-scope post-renderer is a Helm plugin; it lives in this run's own Helm directory.
