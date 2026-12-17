@@ -113,6 +113,13 @@ Every read check passed (`check-2026-12-17/verdict.txt`).
 | Sidecar injected in `ztd-m3-b` | `proxy-runtime@sha256:7686c8cb78cf18fb0ddaacd5525aaa8bfda60db78dc42b34c59cdec31d2a2910` |
 | Verification provider | `admission-provider@sha256:fd7227229be96e2c5fb5c43bfa46b70b9974821af1f12d40c316938c864c176d` |
 
+The audit count of `ztd-verified-images` is not stable. The committed record shows 0 violations (audit of
+00:29:23), but the audit of 00:20:23, read by an earlier `check`, showed 21. Of the 33 audits logged between
+00:00 and 00:32, 12 reported violations, 197 in all, and every one was `ADM-PROVIDER-DOWN: verification did
+not finish within 1s`: time-outs of the verifier, not unsigned images. Why it is slow was not established.
+`check` records the count and does not judge it. During the proof a create can meet the same time-out; the
+script then repeats it, and a time-out never counts as the refusal.
+
 Where the live zone differs from this repository:
 
 - `deployment/helm/ztd/zones/zone-b.yaml` still names the interim trust domain `zone-b.trust.invalid`; the
