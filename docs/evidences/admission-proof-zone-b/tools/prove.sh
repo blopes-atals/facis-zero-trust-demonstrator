@@ -196,10 +196,17 @@ else
 fi
 
 # kubectl sends a create again by itself when the API server answers 5xx with Retry-After, and shows only the
-# last answer. These two log modules show every request, so that attempt() can count them.
+# last answer. These two log modules show every request, so that attempt() can count them. Only a whole record of
+# one request counts; whatever else holds a piece of that log (LOG_PIECE) means that the count is not known.
 LOG='--vmodule=round_trippers=6,with_retry=6'
-LOG_LINE='^[IWEF][0-9]{4} [0-9:.]+ +[0-9]+ (round_trippers|with_retry)\.go:[0-9]+\] '
-expect "this kubectl shows the requests it sends" "$(k "$LOG" get ns "$NS" -o name 2>&1 | grep -E "$LOG_LINE" | grep -c '"Response" verb="GET" .*status="200 OK"')" 1
+RECORD='^I[0-9]{4} [0-9:.]+ +[0-9]+ round_trippers\.go:[0-9]+\] "Response" verb="[A-Z]+" url="[^" ]+" status="[^"]*" milliseconds=[0-9]+$'
+LOG_PIECE='round_trippers|with_retry|Retry-After|"Response"|verb="|milliseconds='
+log=$(k "$LOG" get ns "$NS" -o name 2>&1)
+if grep -E "$RECORD" <<<"$log" | grep -q ' verb="GET" .* status="200 OK"' && ! grep -vE "$RECORD" <<<"$log" | grep -qE "$LOG_PIECE"; then
+  pass "this kubectl shows the requests it sends"
+else
+  fail "this kubectl does not show the requests it sends, or not in the known form"
+fi
 
 # The two pods may differ only in their name and in the repository of the image.
 strip() { sed -e 's/ztd-admission-proof-signed-RUN/NAME/; s/ztd-admission-proof-unsigned-RUN/NAME/' -e 's#/fixtures/app@#/fixtures/X@#; s#/fixtures/unsigned@#/fixtures/X@#' "$1"; }
@@ -225,12 +232,33 @@ fi
 REFUSED='Error from server (Forbidden): error when creating "STDIN": admission webhook "validation.gatekeeper.sh" denied the request: '
 REFUSED+="[ztd-verified-images] ADM-UNSIGNED: no valid signature by a trusted key for $unsigned_image"
 # stored_or_not <exit status> <answer>: whether the answer settles that the pod was stored, or that it was not.
-# It must be one line, the answer to the only request sent. Any other server error, such as (Timeout), leaves
+# It must be one line, the answer to the only request sent (sent, see count_requests). Any other server error, such as (Timeout), leaves
 # it open.
 stored_or_not() {
   [ "$1" -ne 0 ] || return 0
   [ "$sent" = 1 ] || return 1
   [[ "$2" != *$'\n'* ]] && grep -qE '^Error from server (\((Forbidden|Invalid|BadRequest|AlreadyExists)\)|\(InternalError\): .*failed calling webhook)' <<<"$2"
+}
+# count_requests <exit status>: from the output raw, sets answer (what is not a whole record of a request) and sent:
+# "1" only when the log is whole, holds one POST, and that POST's HTTP status is the one of the answer.
+count_requests() {
+  local posts code want=""
+  answer=$(grep -vE "$RECORD" <<<"$raw")
+  posts=$(grep -E "$RECORD" <<<"$raw" | grep ' verb="POST" ')
+  sent=$(grep -c . <<<"$posts")
+  if grep -q 'Retry-After' <<<"$answer"; then sent="$sent, sent again by kubectl"; return; fi
+  if grep -qE "$LOG_PIECE" <<<"$answer"; then sent="$sent, incomplete log"; return; fi
+  [ "$sent" = 1 ] || return
+  code=$(sed -E 's/.* status="([^"]*)" milliseconds=[0-9]+$/\1/' <<<"$posts")
+  if [ "$1" -eq 0 ]; then want=201
+  else case "$answer" in
+    'Error from server (Forbidden)'*) want=403 ;;
+    'Error from server (Invalid)'*) want=422 ;;
+    'Error from server (BadRequest)'*) want=400 ;;
+    'Error from server (AlreadyExists)'*) want=409 ;;
+    'Error from server (InternalError)'*) want=500 ;;
+  esac; fi
+  [ -z "$want" ] || [ "${code%% *}" = "$want" ] || sent="1, with another answer (HTTP ${code:-none})"
 }
 # attempt signed|unsigned <pod name>: sends the create and sets result to
 #   created    the pod is in the API server with this run's annotation, whatever the answer was
@@ -238,48 +266,48 @@ stored_or_not() {
 #   other      no pod, and the API server refused it for something else
 #   unknown    a mixed answer, no verdict, or a create that could not be confirmed
 # A refusal because the verifier or the webhook did not answer proves nothing: the request is sent again, up to
-# TRIES times. For the unsigned pod that is the only answer sent again. A create that succeeded is final,
-# whatever the read says, and an unclear one stays unclear: a later refusal would not undo either. The same
-# holds when kubectl itself sent the create more than once: the earlier answers are not shown.
-NO_VERDICT='^Error from server (\(Forbidden\): error when creating "STDIN": admission webhook "validation\.gatekeeper\.sh" denied the request: \[ztd-verified-images\] ADM-PROVIDER-DOWN: |\(InternalError\): .*failed calling webhook "validation\.gatekeeper\.sh")'
+# TRIES times. That is the only answer sent again, for either pod, and it must be whole: the single request
+# got one line that is NO_VERDICT from its first to its last character. Any other unclear answer is final, because a
+# later one would hide it, and so is a create that succeeded, whatever the read says.
+NO_VERDICT='^Error from server (\(Forbidden\): error when creating "STDIN": admission webhook "validation\.gatekeeper\.sh" denied the request: \[ztd-verified-images\] ADM-PROVIDER-DOWN: (verification did not finish within [0-9.]+m?s|verification still in progress; retry|verification capacity exhausted|too many verifications in progress)'
+NO_VERDICT+='|\(InternalError\): error when creating "STDIN": Internal error occurred: failed calling webhook "validation\.gatekeeper\.sh": (failed to call webhook: Post "https://[^" ]+": )?(context deadline exceeded|dial tcp [^ ]+: connect: connection refused))$'
 attempt() {
-  local n=1 raw answer status again sent
+  local n=1 raw answer status sent
   asked="$asked $2"
   while :; do
     sending=$1
     raw=$(sed "s/RUN/$run/" "$manifests/pod-$1.yaml" | k "$LOG" create -o name -f - 2>&1); status=$?
-    answer=$(grep -vE "$LOG_LINE" <<<"$raw")
-    sent="$(grep -E "$LOG_LINE" <<<"$raw" | grep -c '"Response" verb="POST"')"
-    ! grep -E "$LOG_LINE" <<<"$raw" | grep -q 'Retry-After' || sent="$sent, sent again by kubectl"
+    count_requests "$status"
     printf '%s attempt %s requests %s exit %s\n%s\n' "$(now)" "$n" "$sent" "$status" "$(mask <<<"$answer")" >> "$out/$1-create.txt"
     stored_or_not "$status" "$answer" || eval "due_$1=$((SECONDS + SETTLE))"
-    sending=""; again=0
+    sending=""
     look "$2"
     if [ "$status" -eq 0 ] && [ "$found" = absent ]; then
       doubt "$1: the create succeeded, but the pod is not found"; eval "due_$1=$((SECONDS + SETTLE))"
     fi
     if [ "$1" = unsigned ] && [ "$status" -eq 0 ]; then result=created; return; fi
+    result=unknown
     case "$found" in
       own) [ "$status" -eq 0 ] || note "      $1: the create's answer was lost; the pod has this run's annotation"
+        [ "$sent" = 1 ] || doubt "$1: the pod exists, but not shown to come from a single create (requests: $sent)"
         result=created; return ;;
-      foreign) note "      $1: a pod with this name exists and is not this run's"; result=unknown; return ;;
-      unread) note "      $1: whether the pod exists could not be read"; result=unknown ;;
+      foreign) note "      $1: a pod with this name exists and is not this run's"; return ;;
+      unread) note "      $1: whether the pod exists could not be read" ;;
       absent)
-        if [ "$status" -eq 0 ]; then result=unknown
-        elif [ "$answer" = "$REFUSED" ] && [ "$sent" = 1 ]; then result=refused; return
-        elif grep -qE 'ADM-PROVIDER-DOWN|InternalError|failed calling webhook|context deadline exceeded|[Tt]imeout|timed out|connection re|was refused|EOF' <<<"$answer"; then
-          result=unknown
-          if grep -qF 'ADM-UNSIGNED' <<<"$answer"; then [ "$1" = unsigned ] || doubt "$1: a mixed answer (attempt $n)"
-          elif stored_or_not "$status" "$answer" && grep -qE "$NO_VERDICT" <<<"$answer"; then again=1; fi
-        elif grep -qF 'ADM-UNSIGNED' <<<"$answer" && grep -qF "$unsigned_image" <<<"$answer"; then result=unknown
-        elif grep -qE '^Error from server \((Forbidden|Invalid|BadRequest)\)' <<<"$answer"; then result=other; return
-        else result=unknown; fi ;;
+        if [ "$status" -ne 0 ] && [ "$sent" = 1 ]; then
+          if [ "$answer" = "$REFUSED" ]; then result=refused; return; fi
+          if stored_or_not "$status" "$answer" && grep -qE "$NO_VERDICT" <<<"$answer"; then
+            [ "$n" -lt "$TRIES" ] || return
+            note "      $1: no verdict (attempt $n), sent again"; n=$((n + 1)); sleep "$PAUSE"; continue
+          fi
+          if grep -qE '^Error from server \((Forbidden|Invalid|BadRequest)\)' <<<"$answer" \
+            && ! grep -qE 'ADM-PROVIDER-DOWN|InternalError|failed calling webhook|context deadline exceeded|[Tt]imeout|timed out|connection re|was refused|EOF' <<<"$answer" \
+            && ! { grep -qF 'ADM-UNSIGNED' <<<"$answer" && grep -qF "$unsigned_image" <<<"$answer"; }; then
+            result=other; return
+          fi
+        fi ;;
     esac
-    if [ "$1" = unsigned ] && [ "$again" -eq 0 ]; then
-      note "      $1: unclear answer (attempt $n, requests: $sent), not sent again"; return
-    fi
-    [ "$n" -lt "$TRIES" ] || return
-    note "      $1: no verdict (attempt $n), sent again"; n=$((n + 1)); sleep "$PAUSE"
+    note "      $1: unclear answer (attempt $n, requests: $sent), not sent again"; return
   done
 }
 

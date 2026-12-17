@@ -110,18 +110,22 @@ Do not run it while other work changes zone B: the script compares the namespace
 after, and a restart caused elsewhere fails the proof.
 
 A create refused only because the verifier or the webhook did not answer (`ADM-PROVIDER-DOWN`, a failed
-webhook call) is sent again, up to six times. The refusal counts only when the answer is, whole, the expected
+webhook call) is sent again, up to six times. The whole answer must be one of the known time-outs; one that only
+begins like a time-out and goes on with something else, even on the same line, is not sent again. The refusal counts only when the answer is, whole, the expected
 one: Gatekeeper's denial by `ztd-verified-images`, with `ADM-UNSIGNED`, for the unsigned image, and nothing
 else; and when the API server then answers `NotFound` for the pod.
 
-For the unsigned pod no other answer is sent again, because a later refusal would hide it. A create that
+No other answer is sent again, for either pod, because a later answer would hide it. For the unsigned pod a create that
 succeeds is a `FAIL`, even if the pod is then not found. An unclear answer (one more line, a lost answer, a
 server time-out, a pod that cannot be read) makes the run `INCONCLUSIVE`, or a `FAIL` if the pod appears
 during the clean-up.
 
 `kubectl` itself sends a create again when the API server answers 5xx with `Retry-After`, and shows only the
 last answer. The script therefore counts the requests in `kubectl`'s own log: a refusal counts only when
-exactly one create was sent. `check` confirms that the installed `kubectl` writes that log.
+exactly one create was sent. The log must be whole: if a record is cut short or joined to another, or if the HTTP
+status of the one create is not that of the answer, the count is not known, the run is `INCONCLUSIVE` and
+nothing is sent again. A record that is missing without any trace cannot be noticed. `check` confirms that the
+installed `kubectl` writes that log in the known form.
 
 ## Record
 
@@ -172,11 +176,12 @@ Where the live zone differs from this repository:
 
 ## What is tested, and what is not yet
 
-`tools/prove_test.sh` runs the script against a simulated `kubectl`, with no cluster: 65 cases. Five may pass:
+`tools/prove_test.sh` runs the script against a simulated `kubectl`, with no cluster: 74 cases. Five may pass:
 normal; a time-out followed by the refusal; a create whose answer was lost; a deletion that worked at the
 second try; one failed read of the signed pod. Among the others: an admitted unsigned pod; time-outs only; the
 refusal followed by a time-out or any other line; a create that succeeded but is not found, or an unclear
-answer, each followed by the expected refusal; a create that `kubectl` itself sent twice; another's pod that takes the name after a lost answer, at an
+answer, each followed by the expected refusal; a create that `kubectl` itself sent twice; a request log that is cut short, joined or
+does not fit the answer; a refusal mixed on one line; another's pod that takes the name after a lost answer, at an
 interruption or just before the deletion (it stays); this run's own pod stored after an interruption (it is
 deleted); one replica, one ready replica or one ready endpoint; a key that does not decode.
 
