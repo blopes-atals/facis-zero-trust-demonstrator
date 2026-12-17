@@ -28,7 +28,7 @@ Then one pass, one release after the other, always with `--history-max 0`; the t
 and with `--no-hooks`.
 
 Every `ZTD_WORK`, rehearsals included, holds complete Helm release Secrets. They stay private and outside Git, are kept
-until the channel cutover is over, and are then all deleted. `run.log` and `watch/kubectl.err` can hold addresses, for example in a connection error, and
+until the channel cutover is over, and are then all deleted. `run.log` and `watch/*.err` can hold addresses, for example in a connection error, and
 `run.log` also full node names, in a comparison that fails: mask both and check before anything goes into `records/`.
 
 ## Set up
@@ -74,7 +74,7 @@ archives every retained revision, takes the first snapshot (see [What a snapshot
 recovery without the selector, hashed in `recovery.sha256`.
 
 **`upgrade`** runs once per release. It checks the commit, the hashes, the cluster, the provider, the six statuses,
-the release's revision, those of the releases before it, and both routes again, then:
+the six revisions and both routes again, then:
 
 1. Token store only: the four recorded hooks are the known ones; the serving image is the hook's; the schema
    ServiceAccount and NetworkPolicy are as recorded; `migrate status`, run in the serving container, shows every
@@ -83,7 +83,8 @@ the release's revision, those of the releases before it, and both routes again, 
    `ADM-PROVIDER-DOWN` is tried again, because a dry run stores nothing. This only warms the provider's cache: three
    passes do not show that the upgrade will pass. The rehearsed values must be the approved file's, types included.
    The zone must then still match the first snapshot, no pod may have been born or gone,
-   and the cluster, the six statuses and the release's revision are checked once more.
+   and the cluster, the six statuses and the six revisions are checked once more. Last, the server has to confirm the
+   watch again.
 3. The only command that writes:
 
    ```bash
@@ -92,10 +93,10 @@ the release's revision, those of the releases before it, and both routes again, 
    ```
 
    with `--no-hooks` for `ztd-token-store` on zone B, in a supervised repeat too.
-4. The release is `deployed`, one revision later. The snapshot is unchanged, no pod was born or gone, and both routes pass. The watch is asked again at the end. Then that revision is read back and does not name the removed node; its
+4. The release is `deployed`, one revision later. The snapshot is unchanged, no pod was born or gone, and both routes pass. Then that revision is read back and does not name the removed node; its
    values are the approved file's, its computed values the approved package's defaults with them on top, and its
    manifest and hooks the rehearsed ones, images included. Values are compared as canonical JSON, which keeps the types:
-   the number `1` is not `true`. Only then is it a rollback target.
+   the number `1` is not `true`. Last, the server confirms the watch once more. Only then is it a rollback target.
 
 **`end`** lists the clean revisions, writes `ztd-edge.direct.values.yaml`, the clean values of the entry in
 direct mode, as JSON, which is YAML too, with its hash, and compares the zone and tests both routes a last time.
@@ -111,28 +112,55 @@ the normal hooks ran, does `run.sh` accept a new UID for these two.
 ### The watch of the pods
 
 A pod can be born and gone between two snapshots. `watch` lists the pods once and then follows every change, reads
-only. It asks the server for one segment of 30 seconds after the other, each from the last version it saw. Only a segment
-that the server closed in time counts as proof; silence does not. Before every write, and before a release is accepted,
-`run.sh` waits for a segment that ends after its question, at most a minute, and asks once more right before the write.
+only, in segments of 10 seconds, each from the last version it saw. What counts as proof is a bookmark: the server's word
+that it has sent every event up to a version. Silence does not count, nor a segment that closes in time without one.
 
-- **A pod was born or gone**, whatever the reason: nothing more is written, and the run ends here. Only if no
-  release was upgraded yet, and once the cause is known, may a new one begin: a new `ZTD_WORK` in both terminals, `watch`, `before`. `watch/events.jsonl`
+Right before every write, and before a release is accepted, `run.sh` reads the server's present version and waits for a
+bookmark that comes after that question and reaches that version. An earlier proof is never used again. It takes about
+10 seconds; after 30 without one, the answer is `not confirmed` and the step stops.
+
+- **Not confirmed**: nothing is written and no release is accepted until the server confirms. If the watch
+  still prints nothing and runs, it may be suspended (Ctrl-Z, a frozen terminal): while it lives, a second one is refused.
+  Bring it back with `fg`. If it then ends as interrupted, or does not come back, end it with `kill -9` and
+  the process id that `pgrep -f watch-pods.py` shows, and start `$run watch` again. Then take the step that the table
+  below gives.
+- **Interrupted** (a lost connection, a closed terminal, the server closing it early): no new write and no release
+  accepted meanwhile. An upgrade that is already running is not cut off: Helm finishes. Find the cause and start
+  `$run watch` again with the same `ZTD_WORK`: it resumes from the version it saved. The run goes on only when the server
+  has confirmed that nothing was missed, no pod was born or gone, and the zone, the routes and the revisions are
+  checked again. The steps do all of that, and a step during which the watch was resumed stops: run the one that
+  the table gives.
+- **Lost**: the server no longer has what was missed (410, in the stream or when the watch is opened). The gap cannot be
+  closed and the run ends here, also during `before`. A new one needs a new approval.
+- **A pod was born or gone**, whatever the reason: nothing more is written and the run ends here. `watch/state.json`
   names the pod and its owner.
-- **The watch is interrupted** (a lost connection, a closed terminal, the server closing it early): nothing more is
-  written until it runs again. Find the cause, start `$run watch` again with the same `ZTD_WORK`, then take the step that
-  the table below gives. It resumes from the last version it saw, so the server repeats what was missed and no gap is left.
-- **The watch is lost**: the server no longer has what was missed. That gap cannot be closed: the run ends here, with
-  the same exception. Never delete anything in `watch/`, and never start `watch` from a loop.
 
-An upgrade that is already running is not cut off: Helm finishes, and then the release is not accepted.
-`end` closes the watch. If the run ends earlier, stop it with Ctrl-C.
+Never delete anything in `watch/`, and never start `watch` from a loop. `end` closes the watch. If the run ends earlier,
+stop it with Ctrl-C.
+
+### A new run before the first write
+
+When a pod is born or gone, or the zone no longer matches the first snapshot, before the first write, the run ends and
+all its records stay. A new one may begin only after all of this, in this order:
+
+1. No write of Helm began in the old run. Both commands print nothing, and no `run.sh upgrade` and no `helm` process is left:
+
+   ```bash
+   grep ' UPGRADE ztd-' "$ZTD_WORK/run.log"
+   find "$ZTD_WORK" -name 'started-*'
+   ```
+
+   **With any doubt about a write, do not begin again**: going on needs a new approval.
+2. The cause is known and solved.
+3. The zone is confirmed: the six releases `deployed` at the approved revisions, the pods ready, both routes working.
+4. A new private `ZTD_WORK` in both terminals, then `watch`, and only then a complete `before`.
 
 ### One repeat
 
 A failure in production means: stop and check the state. `repeat` exists once for the whole run, not once per
 release. Once it has printed the line `UPGRADE <release>`, it is used up, however it ends. It needs a `check` before it and refuses unless
 `ADM-PROVIDER-DOWN` was the only error Helm recorded in the failed revision, that revision is the one this run made,
-the zone is unchanged, the watch has no gap, the provider is 2/2 with two ready endpoints, the other releases are `deployed`, both routes pass and the warm-up passes.
+the zone is unchanged, the server confirms the watch, the provider is 2/2 with two ready endpoints, the other releases are `deployed`, both routes pass and the warm-up passes.
 It is recorded as a failure of the admission provider. Any other failure, or a second one, ends the run: the releases
 that were verified stay, and the rest needs a new approval.
 
@@ -158,11 +186,11 @@ A new pod or ReplicaSet is a changed zone, whatever the reason and even when it 
 
 | What happened | What to do |
 |---|---|
-| `STOP` in `before` | Nothing was stored. Find the cause; start again with a new `ZTD_WORK` |
-| `STOP` in `upgrade` before the line `UPGRADE <release>` | Nothing was written for this release. Find the cause; `$run upgrade <release>` may run again only if the zone still matches the first snapshot, which it checks. If it does not and no release was upgraded yet, start again with `before` and a new `ZTD_WORK` |
+| `STOP` in `before` | Nothing was stored. If the watch `is lost`, the run ends here and a new one needs a new approval. If a pod was born or gone, or the zone changed, see [A new run before the first write](#a-new-run-before-the-first-write). Otherwise find the cause and solve it; start again with a new `ZTD_WORK`, `watch` and `before` |
+| `STOP` in `upgrade` before the line `UPGRADE <release>` | Nothing was written for this release. Find the cause; `$run upgrade <release>` may run again only if the zone still matches the first snapshot, which it checks. If it does not, the run ends here; see [A new run before the first write](#a-new-run-before-the-first-write) |
 | `STOP` in `end` | `end` only reads: run it again. If the zone changed or a release moved to another revision, it keeps stopping, but by then it has listed the clean revisions and written `ztd-edge.direct.values.yaml`. Not when a release is no longer `deployed`: that stops it at once |
-| `no watch of the pods`, or the watch `is interrupted` | Nothing is written while it does not run. Start `$run watch` again, see [The watch of the pods](#the-watch-of-the-pods); then go on with this table's row for the step that stopped |
-| `a pod was born or gone`, or the watch `is lost` | Stop; the run ends here. If nothing was upgraded yet, see [The watch of the pods](#the-watch-of-the-pods). After the line `UPGRADE <release>`, `$run check <release>` still says whether a live object changed. That release is not accepted, so it has no rollback target; the ones before it stay clean |
+| `no watch of the pods`, or the watch `is interrupted`, `was interrupted and resumed` or `is not confirmed` | Nothing is written and nothing accepted meanwhile. Start `$run watch` again if it does not run; if it is suspended, bring it back or end it first: see [The watch of the pods](#the-watch-of-the-pods); then go on with this table's row for the step that stopped |
+| `a pod was born or gone`, or the watch `is lost` | Stop; the run ends here. Only for a pod, and only before the first write: [A new run before the first write](#a-new-run-before-the-first-write). After the line `UPGRADE <release>`, `$run check <release>` still says whether a live object changed. That release is not accepted, so it has no rollback target; the ones before it stay clean |
 | `STOP` in `upgrade` or `repeat` after the line `UPGRADE <release>` | `$run check <release>`. It only reads, and may be run again. It either finishes the release's checks (`PASS`: go on with the next release) or says what is wrong |
 | `STOP` in `repeat` before the line `UPGRADE <release>` | Nothing was written by it. Find the cause, then `$run repeat <release>` again |
 | A step was killed or interrupted, or `STOP: another step is running` | Do not `kill` a step. First make sure that no `run.sh` and no `helm` process is left; then remove `$ZTD_WORK/lock`. If the line `UPGRADE <release>` was printed, go on with `$run check <release>` (`is done` means that the step finished by itself: next release); if not, run the same step again |

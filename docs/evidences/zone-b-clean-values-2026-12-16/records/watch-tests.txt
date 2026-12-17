@@ -1,6 +1,5 @@
 $ python3 tools/test-watch.py
 a quiet namespace                                                PASS
-the same, asked without waiting                                  PASS
 a known pod changes                                              PASS
 a pod is born and gone between two snapshots                     a pod was born or gone since the watch began: ADDED new-1, DELETED new-1
 a known pod is gone                                              a pod was born or gone since the watch began: DELETED app-1
@@ -11,24 +10,46 @@ the server closes the watch early                                the watch of th
 kubectl fails                                                    the watch of the pods is interrupted: kubectl failed with exit 1
 the server sends an error                                        the watch of the pods is interrupted: the server sent an error
 the connection hangs                                             the watch of the pods is interrupted: the server did not close the watch in time
-the events are no longer there                                   the watch of the pods is lost: the server no longer has the events since the last one seen
+a bookmark without a number                                      the watch of the pods is interrupted: the watch failed: ValueError
+   it is not kept: started again, the watch goes on              PASS
+an error that only quotes a 410                                  the watch of the pods is interrupted: kubectl failed with exit 1
 a pod is born and gone after the question, in the open segment   a pod was born or gone since the watch began: ADDED new-1, DELETED new-1
-the watch is frozen after a proof, asked to wait                 the watch of the pods is interrupted: no answer from it
-the same, asked without waiting, when the proof is old           the watch of the pods is interrupted: no answer from it
-the same after the clock was set back ten minutes                the watch of the pods is interrupted: no answer from it
-   and asked to wait                                             the watch of the pods is interrupted: no answer from it
-just resumed, the missed events not replayed yet                 the watch of the pods is interrupted: no answer from it
+segments closed in time, exit 0, but no bookmark                 the watch of the pods is not confirmed: no bookmark from the server since the question
+segments closed in time, with a bookmark of an older version     the watch of the pods is not confirmed: no bookmark from the server since the question
+the same when only the number of digits tells them apart         the watch of the pods is not confirmed: no bookmark from the server since the question
+segments with another event, but no bookmark                     the watch of the pods is not confirmed: no bookmark from the server since the question
+no bookmark in one segment, one in the next                      PASS
+a pod is born and gone in segments without a bookmark            a pod was born or gone since the watch began: ADDED new-1, DELETED new-1
+the watch runs                                                   PASS
+   frozen right after that proof, asked again                    the watch of the pods is not confirmed: no bookmark from the server since the question
+the server does not answer the question                          the watch of the pods is not confirmed: the server did not give its present version
+a server on which nothing at all happens                         PASS
+   the watch frozen right after that proof, asked again          the watch of the pods is not confirmed: no bookmark from the server since the question
+   the gate gives up within twice a segment and its grace        yes
+an older 410 in kubectl.err, then another error                  the watch of the pods is interrupted: kubectl failed with exit 1
+the events are no longer there: in the stream                    the watch of the pods is lost: the server no longer has the events since the last one seen
+   started again                                                 STOP: the watch is lost: what happened meanwhile cannot be known
+   and asked again                                               the watch of the pods is lost: the server no longer has the events since the last one seen
+the events are no longer there: http-expired                     the watch of the pods is lost: the server no longer has the events since the last one seen
+   started again                                                 STOP: the watch is lost: what happened meanwhile cannot be known
+   and asked again                                               the watch of the pods is lost: the server no longer has the events since the last one seen
+the events are no longer there: http-gone                        the watch of the pods is lost: the server no longer has the events since the last one seen
+   started again                                                 STOP: the watch is lost: what happened meanwhile cannot be known
+   and asked again                                               the watch of the pods is lost: the server no longer has the events since the last one seen
+the events are no longer there: http-410                         the watch of the pods is lost: the server no longer has the events since the last one seen
+   started again                                                 STOP: the watch is lost: what happened meanwhile cannot be known
+   and asked again                                               the watch of the pods is lost: the server no longer has the events since the last one seen
 the watch is killed                                              the watch of the pods is interrupted: it does not run
 the watch is stopped by hand                                     the watch of the pods is interrupted: the watch was stopped by hand
 its terminal is closed                                           the watch of the pods is interrupted: the watch was stopped by hand
 the watch was never started                                      the watch of the pods was never started
    before it is resumed                                          the watch of the pods is interrupted: kubectl failed with exit 1
+   asked by a step that began before that                        the watch of the pods was interrupted and resumed during this step: its other checks are too old
 interrupted, then resumed: nothing missed                        PASS
    it resumes from the last version seen                         yes
    before it is resumed                                          the watch of the pods is interrupted: kubectl failed with exit 1
 interrupted, a pod comes and goes meanwhile, then resumed        a pod was born or gone since the watch began: ADDED new-1, DELETED new-1
    it resumes from the last version seen                         yes
-lost, then started again                                         STOP: the watch is lost: what happened meanwhile cannot be known
 lost, its state deleted, then started again                      STOP: the state of this watch is gone: what happened meanwhile cannot be known
 a second watch beside the first                                  STOP: this watch is already running
 ended by 'end'                                                   the watch of the pods is ended

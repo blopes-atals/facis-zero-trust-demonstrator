@@ -95,9 +95,9 @@ accepts and refuses is tested by [`test-snapshots.py`](tools/test-snapshots.py),
 ([`snapshot-tests.txt`](records/snapshot-tests.txt)): a new UID of the schema ServiceAccount alone is a FAIL.
 [`test-values.py`](tools/test-values.py) does the same for the types of the values
 ([`value-tests.txt`](records/value-tests.txt)) and [`test-watch.py`](tools/test-watch.py) for the watch
-([`watch-tests.txt`](records/watch-tests.txt)). Both were also tried on a throwaway kind cluster, Kubernetes 1.35
-([`kind-checks.txt`](records/kind-checks.txt)): the watch against a real API server, with a cut connection, and the
-comparison of the values on what Helm 4.3.0 itself stores for the six releases.
+([`watch-tests.txt`](records/watch-tests.txt)). Both were also tried on throwaway kind clusters
+([`kind-checks.txt`](records/kind-checks.txt)): the watch against real API servers of Kubernetes 1.34 and 1.35, with a
+cut connection and a compacted history, and the comparison of the values on what Helm 4.3.0 itself stores for the six releases.
 
 The records are [`rehearsals.txt`](records/rehearsals.txt),
 [`job-pods-managers.txt`](records/job-pods-managers.txt),
@@ -127,7 +127,8 @@ keeps timing out. In the order of the table, the public entry last.
 - One pass, one release after the other.
 - `--history-max 0` on every upgrade, repeats included. Helm's default of ten would delete the oldest revisions.
 - A read-only watch of the pods runs from before `before` until `end`: a pod born or gone, also between two captures, or
-  an interrupted watch stops the writing.
+  an interrupted watch stops the writing. Before every write and before a release is accepted, the server has to confirm
+  anew, with a bookmark, that every event up to that moment was seen.
 - A -> B and the guard's `200` are tested before and after each release.
 - The token store runs once with `--no-hooks`, after `migrate status` shows nothing pending. Both recorded
   hooks are checked afterwards. A supervised repeat checks `migrate status` again and keeps `--no-hooks`.

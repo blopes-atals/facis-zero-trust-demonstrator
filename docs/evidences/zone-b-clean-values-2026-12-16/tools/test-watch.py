@@ -14,31 +14,45 @@ KUBECTL = r'''
 import json, os, re, sys, time
 serve = os.environ["SERVE"]
 url = sys.argv[-1]
-POD = {"name": "app-1", "uid": "uid-1", "resourceVersion": "100"}
+POD = {"name": "app-1", "uid": "uid-1"}
+def now():
+    if os.path.exists(serve + "/count"): return "1000"
+    return "1" if os.path.exists(serve + "/still") else str(time.time_ns() // 1000000)  # one count of versions for every answer, as in a real server
 if "watch=1" not in url:
-    print(json.dumps({"metadata": {"resourceVersion": "100"}, "items": [{"metadata": POD, "status": {"podIP": "pod-address"}}]})); sys.exit()
+    if os.path.exists(serve + "/no-list"): sys.exit("Unable to connect to pod-address")
+    print(json.dumps({"metadata": {"resourceVersion": now()}, "items": [{"metadata": POD, "status": {"podIP": "pod-address"}}]})); sys.exit()
 n = len(os.listdir(serve + "/asked")) + 1
 version, seconds = re.search(r"resourceVersion=(\d+).*timeoutSeconds=(\d+)", url).groups()
 open("%s/asked/%d" % (serve, n), "w").write(version)
-def send(kind, **meta):
+def send(kind, at=None, **meta):
+    meta["resourceVersion"] = at or now()
     print(json.dumps({"type": kind, "object": {"metadata": meta, "spec": {"nodeName": "node-name"}, "status": {"podIP": "pod-address"}}}), flush=True)
-def born_and_gone(owner, at):
+def born_and_gone(owner):
     meta = dict(name="new-1", uid="uid-new", ownerReferences=[{"kind": "Job", "name": owner}])
-    send("ADDED", resourceVersion=str(at + 1), **meta); send("DELETED", resourceVersion=str(at + 2), **meta)
-try: does = open("%s/%d" % (serve, n)).read()
-except OSError: does = ""
-at = int(version)
+    send("ADDED", **meta); send("DELETED", **meta)
+does = ""
+for name in (str(n), "all"):
+    if os.path.exists(serve + "/" + name): does = open(serve + "/" + name).read(); break
 if does == "stall": time.sleep(60)
 if does == "early": sys.exit()
 if does == "exit": sys.exit("Unable to connect to pod-address")
 if does in ("410", "500"): print(json.dumps({"type": "ERROR", "object": {"kind": "Status", "code": int(does)}}), flush=True); sys.exit()
+# What kubectl 1.37 prints when the answer to the request itself is HTTP 410, and for another error that quotes one
+if does == "http-expired": sys.exit("Error from server (Expired): too old resource version: 1 (538)")
+if does == "http-gone": sys.exit("Error from server (Gone): too old resource version: 1 (538)")
+if does == "http-410": sys.exit("Error from server: the server responded with the status code 410 but did not return more information")
+if does == "http-500": sys.exit('Error from server (InternalError): an error on the server ("(Expired) boom") has prevented the request from succeeding')
 if does == "late": time.sleep(0.6)
-if does in ("pod", "late"): born_and_gone("other", at)
-if does == "hook": born_and_gone("ztd-token-store-migrate", at)
-if does == "gone": send("DELETED", resourceVersion=str(at + 1), **{k: v for k, v in POD.items() if k != "resourceVersion"})
-if does == "changed": send("MODIFIED", resourceVersion=str(at + 1), **{k: v for k, v in POD.items() if k != "resourceVersion"})
-time.sleep(int(seconds))
-send("BOOKMARK", resourceVersion=str(at + 10))
+if does in ("pod", "late"): born_and_gone("other")
+if does == "hook": born_and_gone("ztd-token-store-migrate")
+if does == "gone": send("DELETED", **POD)
+if does in ("changed", "busy"): send("MODIFIED", **POD)
+time.sleep(int(seconds) - 0.1)
+if does == "stale": send("BOOKMARK", at=version)
+elif does == "999": send("BOOKMARK", at="999")
+elif does == "word": send("BOOKMARK", at="word")
+elif does not in ("silent", "busy"): send("BOOKMARK")
+time.sleep(0.1)
 '''
 
 
@@ -47,7 +61,7 @@ class Watch:
         self.folder, self.serve = folder, folder + "/serve"
         os.makedirs(self.serve + "/asked")
         for n, does in serves.items():
-            with open("%s/%s" % (self.serve, n[1:]), "w") as f:
+            with open("%s/%s" % (self.serve, n.lstrip("_")), "w") as f:
                 f.write(does)
         with open(folder + "/kubectl", "w") as f:
             f.write('#!/usr/bin/env bash\nexec "%s" "%s/kubectl.py" "$@"\n' % (sys.executable, folder))
@@ -68,17 +82,24 @@ class Watch:
         return self
 
     def ended(self):
-        self.out = self.run.communicate(timeout=20)[0]
+        try:
+            self.out = self.run.communicate(timeout=20)[0]
+        except subprocess.TimeoutExpired:
+            self.run.kill()
+            self.out = self.run.communicate()[0] + "still running"
         return self
 
-    def gate(self, *how):
-        run = subprocess.run([sys.executable, HERE + "/watch-pods.py", "gate", self.folder + "/watch", *(how or ("wait",))],
-                             stderr=subprocess.PIPE, universal_newlines=True)
+    def gate(self, *how, resumed=0):
+        run = subprocess.run([sys.executable, HERE + "/watch-pods.py", "gate", self.folder + "/watch", "none", str(resumed), *how],
+                             env=self.env, stderr=subprocess.PIPE, universal_newlines=True)
         return run.stderr.strip() or "PASS"
 
 
 wrong = 0
 DEAD = "the watch of the pods is interrupted: "
+LOST = "the watch of the pods is lost: the server no longer has the events since the last one seen"
+SILENT = "the watch of the pods is not confirmed: no bookmark from the server since the question"
+ENDS = {"early", "exit", "410", "500", "stall", "http-expired", "http-gone", "http-410", "http-500"}
 NEW = "a pod was born or gone since the watch began: ADDED new-1, DELETED new-1"
 
 
@@ -91,7 +112,7 @@ def row(name, got, want):
 def case(name, want, *how, **serves):
     with tempfile.TemporaryDirectory() as folder:
         w = Watch(folder, **serves).start()
-        if serves and set(serves.values()) & {"early", "exit", "410", "500", "stall"}:
+        if set(serves.values()) & ENDS:
             w.ended()
         else:
             w.asked(3)
@@ -100,47 +121,74 @@ def case(name, want, *how, **serves):
             for f in files:
                 with open(os.path.join(base, f)) as text:
                     held = text.read()
-                if f != "kubectl.err" and ("pod-address" in held or "node-name" in held):
+                if not f.endswith(".err") and ("pod-address" in held or "node-name" in held):
                     row("   %s holds an address or a node" % f, "yes", "no")
         w.run.kill()
         w.run.wait()
 
 
 case("a quiet namespace", "PASS")
-case("the same, asked without waiting", "PASS", "now")
 case("a known pod changes", "PASS", _2="changed")
 case("a pod is born and gone between two snapshots", NEW, _2="pod")
 case("a known pod is gone", "a pod was born or gone since the watch began: DELETED app-1", _1="gone")
 case("the pod of the token store's migration Job", NEW, _2="hook")
-case("the same with --hooks-ran", "PASS", "wait", "--hooks-ran", _2="hook")
-case("another pod with --hooks-ran", NEW, "wait", "--hooks-ran", _2="pod")
+case("the same with --hooks-ran", "PASS", "--hooks-ran", _2="hook")
+case("another pod with --hooks-ran", NEW, "--hooks-ran", _2="pod")
 case("the server closes the watch early", DEAD + "the watch was closed early", _2="early")
 case("kubectl fails", DEAD + "kubectl failed with exit 1", _2="exit")
 case("the server sends an error", DEAD + "the server sent an error", _2="500")
 case("the connection hangs", DEAD + "the server did not close the watch in time", _2="stall")
-case("the events are no longer there", "the watch of the pods is lost: the server no longer has the events since the last one seen", _2="410")
+with tempfile.TemporaryDirectory() as folder:
+    w = Watch(folder, _2="word").start().ended()
+    row("a bookmark without a number", w.gate(), DEAD + "the watch failed: ValueError")
+    w.start()
+    row("   it is not kept: started again, the watch goes on", w.gate(resumed=1) if w.asked(4) else "", "PASS")
+    w.run.kill()
+    w.run.wait()
+case("an error that only quotes a 410", DEAD + "kubectl failed with exit 1", _2="http-500")
 case("a pod is born and gone after the question, in the open segment", NEW, _3="late")
-SILENT = DEAD + "no answer from it"
+case("segments closed in time, exit 0, but no bookmark", SILENT, _all="silent")
+case("segments closed in time, with a bookmark of an older version", SILENT, _all="stale")
+case("the same when only the number of digits tells them apart", SILENT, _all="999", count="")
+case("segments with another event, but no bookmark", SILENT, _all="busy")
+case("no bookmark in one segment, one in the next", "PASS", _3="silent")
+case("a pod is born and gone in segments without a bookmark", NEW, _all="silent", _2="pod")
 with tempfile.TemporaryDirectory() as folder:
-    w = Watch(folder).start().asked(3)
+    w = Watch(folder).start().asked(2)
+    row("the watch runs", w.gate(), "PASS")
     w.run.send_signal(signal.SIGSTOP)
-    row("the watch is frozen after a proof, asked to wait", w.gate(), SILENT)
-    time.sleep(1)
-    row("the same, asked without waiting, when the proof is old", w.gate("now"), SILENT)
-    with open(folder + "/watch/state.json") as f:
-        state = json.load(f)
-    state["proven"] = time.time() + 600
-    with open(folder + "/watch/state.json", "w") as f:
-        json.dump(state, f)
-    row("the same after the clock was set back ten minutes", w.gate("now"), SILENT)
-    row("   and asked to wait", w.gate(), SILENT)
+    row("   frozen right after that proof, asked again", w.gate(), SILENT)
     w.run.kill()
     w.run.wait()
 with tempfile.TemporaryDirectory() as folder:
-    w = Watch(folder, _3="exit", _4="late").start().ended().start().asked(4)
-    row("just resumed, the missed events not replayed yet", w.gate("now"), SILENT)
+    w = Watch(folder).start().asked(2)
+    open(w.serve + "/no-list", "w").close()
+    row("the server does not answer the question", w.gate(), "the watch of the pods is not confirmed: the server did not give its present version")
     w.run.kill()
     w.run.wait()
+with tempfile.TemporaryDirectory() as folder:
+    w = Watch(folder, still="").start().asked(2)
+    row("a server on which nothing at all happens", w.gate(), "PASS")
+    w.run.send_signal(signal.SIGSTOP)
+    began = time.monotonic()
+    row("   the watch frozen right after that proof, asked again", w.gate(), SILENT)
+    row("   the gate gives up within twice a segment and its grace", "yes" if time.monotonic() - began < 10 else "no", "yes")
+    w.run.kill()
+    w.run.wait()
+with tempfile.TemporaryDirectory() as folder:
+    w = Watch(folder, _2="exit")
+    os.mkdir(folder + "/watch")
+    with open(folder + "/watch/kubectl.err", "w") as f:
+        f.write("Error from server (Expired): an older line, not of this segment\n")
+    w.start().ended()
+    row("an older 410 in kubectl.err, then another error", w.gate(), DEAD + "kubectl failed with exit 1")
+for form in ("410", "http-expired", "http-gone", "http-410"):
+    with tempfile.TemporaryDirectory() as folder:
+        w = Watch(folder, _2=form).start().ended()
+        row("the events are no longer there: %s" % ("in the stream" if form == "410" else form), w.gate(), LOST)
+        w.start().ended()
+        row("   started again", w.out.strip(), "STOP: the watch is lost: what happened meanwhile cannot be known")
+        row("   and asked again", w.gate(), LOST)
 for name, number, want in (("the watch is killed", signal.SIGKILL, DEAD + "it does not run"),
                            ("the watch is stopped by hand", signal.SIGINT, DEAD + "the watch was stopped by hand"),
                            ("its terminal is closed", signal.SIGHUP, DEAD + "the watch was stopped by hand")):
@@ -148,7 +196,7 @@ for name, number, want in (("the watch is killed", signal.SIGKILL, DEAD + "it do
         w = Watch(folder).start().asked(2)
         w.run.send_signal(number)
         w.ended()
-        row(name, w.gate("now"), want)
+        row(name, w.gate(), want)
 with tempfile.TemporaryDirectory() as folder:
     row("the watch was never started", Watch(folder).gate(), "the watch of the pods was never started")
 for name, after, want in (("interrupted, then resumed: nothing missed", "", "PASS"),
@@ -157,14 +205,13 @@ for name, after, want in (("interrupted, then resumed: nothing missed", "", "PAS
         w = Watch(folder, _2="exit", _3=after).start().ended()
         row("   before it is resumed", w.gate(), DEAD + "kubectl failed with exit 1")
         w.start().asked(4)
-        row(name, w.gate(), want)
+        if not after:
+            row("   asked by a step that began before that", w.gate(), "the watch of the pods was interrupted and resumed during this step: its other checks are too old")
+        row(name, w.gate(resumed=1), want)
         with open(w.serve + "/asked/2") as a, open(w.serve + "/asked/3") as b:
-            row("   it resumes from the last version seen", "yes" if a.read() == b.read() == "110" else "no", "yes")
+            row("   it resumes from the last version seen", "yes" if a.read() == b.read() else "no", "yes")
         w.run.kill()
         w.run.wait()
-with tempfile.TemporaryDirectory() as folder:
-    w = Watch(folder, _2="410").start().ended().start().ended()
-    row("lost, then started again", w.out.strip(), "STOP: the watch is lost: what happened meanwhile cannot be known")
 with tempfile.TemporaryDirectory() as folder:
     w = Watch(folder, _2="410").start().ended()
     os.remove(folder + "/watch/state.json")
@@ -177,6 +224,6 @@ with tempfile.TemporaryDirectory() as folder:
     row("a second watch beside the first", w.out.strip(), "STOP: this watch is already running")
     open(folder + "/watch/stop", "w").close()
     first.wait(timeout=20)
-    row("ended by 'end'", w.gate("now"), "the watch of the pods is ended")
+    row("ended by 'end'", w.gate(), "the watch of the pods is ended")
 print("RESULT:", "%d wrong" % wrong if wrong else "PASS")
 sys.exit(bool(wrong))

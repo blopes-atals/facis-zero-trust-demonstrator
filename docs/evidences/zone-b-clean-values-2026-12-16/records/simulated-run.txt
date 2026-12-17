@@ -378,6 +378,56 @@ Each line is one call of run.sh and its last verdict.
   watch: STOP: 'before' ran already and the state of its watch is gone: the run ends here
   run.sh upgrade ztd-resource -> exit 1: STOP: no watch of the pods on this cluster, by this commit: start 'watch' first, in a second terminal
   writes so far: 0
+# the watch freezes right after it was asked, before the write
+  run.sh before -> exit 0: PASS before: nothing was stored on the zone
+  run.sh upgrade ztd-resource -> exit 1: STOP: nothing more is written: see 'The watch of the pods'
+  writes so far: 0
+  (the frozen watch is killed, then started again)
+  run.sh upgrade ztd-resource -> exit 0: PASS ztd-resource: revision 10
+  writes so far: 1
+# a pod is born and gone at that same moment
+  run.sh before -> exit 0: PASS before: nothing was stored on the zone
+  run.sh upgrade ztd-resource -> exit 1: STOP: nothing more is written: see 'The watch of the pods'
+  writes so far: 0
+# the server closes every watch in time but sends no bookmark: nothing is written
+  run.sh before -> exit 0: PASS before: nothing was stored on the zone
+  run.sh upgrade ztd-resource -> exit 1: STOP: nothing more is written: see 'The watch of the pods'
+  writes so far: 0
+  run.sh upgrade ztd-resource -> exit 0: PASS ztd-resource: revision 10
+  writes so far: 1
+# the same after an upgrade: the release is accepted only once the server confirms
+  run.sh before -> exit 0: PASS before: nothing was stored on the zone
+  run.sh upgrade ztd-resource -> exit 1: STOP: nothing more is written: see 'The watch of the pods'
+  run.sh upgrade ztd-participant -> exit 1: STOP: ztd-resource comes first
+  writes so far: 1
+  run.sh check ztd-resource -> exit 0: PASS ztd-resource: revision 10
+  run.sh upgrade ztd-participant -> exit 0: PASS ztd-participant: revision 7
+  writes so far: 2
+# the watch is interrupted and the server answers HTTP 410 when it is opened again: the run ends
+  run.sh before -> exit 0: PASS before: nothing was stored on the zone
+  watch: INTERRUPTED: the server no longer has the events since the last one seen
+  run.sh upgrade ztd-resource -> exit 1: STOP: nothing more is written: see 'The watch of the pods'
+  watch: STOP: the watch is lost: what happened meanwhile cannot be known
+  run.sh upgrade ztd-resource -> exit 1: STOP: nothing more is written: see 'The watch of the pods'
+  writes so far: 0
+# the watch is interrupted and resumed while a step runs: the step begins again
+  run.sh before -> exit 0: PASS before: nothing was stored on the zone
+  run.sh upgrade ztd-resource -> exit 1: STOP: nothing more is written: see 'The watch of the pods'
+  writes so far: 0
+  run.sh upgrade ztd-resource -> exit 0: PASS ztd-resource: revision 10
+  writes so far: 1
+# the same between an upgrade and its acceptance
+  run.sh before -> exit 0: PASS before: nothing was stored on the zone
+  run.sh upgrade ztd-resource -> exit 1: STOP: nothing more is written: see 'The watch of the pods'
+  run.sh check ztd-resource -> exit 0: PASS ztd-resource: revision 10
+  writes so far: 1
+# the watch began with other pods than the first snapshot
+  run.sh before -> exit 1: STOP: the watch did not begin with the pods of the first snapshot
+  writes so far: 0
+# someone records a revision of a release that the run has not reached
+  run.sh before -> exit 0: PASS before: nothing was stored on the zone
+  run.sh upgrade ztd-resource -> exit 1: STOP: ztd-edge is at revision 7, not 6: something else wrote
+  writes so far: 0
 # run.sh alone gets TERM while Helm is upgrading
   run.sh before -> exit 0: PASS before: nothing was stored on the zone
   run.sh check ztd-resource -> exit 1: STOP: another step is running, or one was killed: see 'When something fails' before removing <work>/lock

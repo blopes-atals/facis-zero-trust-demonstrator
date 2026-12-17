@@ -1,16 +1,29 @@
-17 December 2026, a throwaway kind cluster, Kubernetes 1.35.8, kubectl 1.37.1, Helm 4.3.0. Not zone B.
+17 December 2026, throwaway kind clusters, kubectl 1.37.1, Helm 4.3.0. Not zone B.
 
-The watch, `run.sh watch` with segments of 30 s
-  quiet namespace, one pod                      the gate passes, after 28 s
-  the node of the API server is paused          the gate refuses, after 45 s
+The watch, `watch-pods.py` with segments of 10 s, the same on Kubernetes 1.34.3 and 1.35.8
+  quiet namespace, the gate asked six times     it passes each time, after 7 to 10 s
+  the watch frozen right after that             the gate refuses, after 30 s: not confirmed, no bookmark since the question
+  killed, then started again                    it resumes; a step that began before is refused; a new one passes after 6 to 7 s
+  the node of the API server is paused          the gate refuses
                                                 INTERRUPTED: the server did not close the watch in time
-  the watch is started again                    it resumes; the gate refuses without a new segment, and passes after 27 s
-  stopped by hand; a pod is born and gone
-  the watch is started again                    it resumes and reports POD ADDED and POD DELETED of that pod
+  the watch is started again                    it resumes; the gate passes after 6 to 7 s
+  stopped; a pod is born and gone
+  the watch is started again                    it resumes and reports POD ADDED, POD MODIFIED and POD DELETED of that pod
                                                 the gate refuses at once
   the `stop` file that `end` writes             the watch ends by itself
+  etcd compacted while the watch was down,
+  the API server restarted
+  the watch is started again                    410 in the stream: the watch is lost, the gate refuses, a new start too
 
-The values. The charts of the six packages without their templates, installed with another value, then
+What a server sends
+  bookmarks, segments of 5, 10 and 30 s         one or two, 1 to 3 s before the server closes the segment; each reached
+                                                the version that a list gave 1 s into the segment
+  a watch from a version that the server
+  has not reached                               exit 0, no event and no bookmark: such a segment proves nothing
+  HTTP 410 to the request itself, from a
+  stand-in HTTP server to the real kubectl      exit 1 and the texts that test-watch.py uses
+
+The values, on Kubernetes 1.35.8. The charts of the six packages without their templates, installed with another value, then
 upgraded with the approved values; read back with `helm get values -o json`, and with `--all`
   ztd-resource ztd-participant ztd-connector ztd-guard ztd-token-store ztd-edge
                                                 PASS, against their own dry run and against the zone's rehearsal

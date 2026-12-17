@@ -23,7 +23,7 @@ unset "${!HELM_KUBE@}"
 # Python would load modules from the directories in it, the current one included.
 unset PYTHONPATH
 # How long one segment of the watch lasts
-watch_seconds=30
+watch_seconds=10
 usage() { sed -n 2,18p "$0" >&2; exit 2; }
 stop() { echo "STOP: $*" >&2; exit 1; }
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -154,10 +154,13 @@ snapshot() {
   ZTD_CONTEXT=$context "$here/tools/snapshot.sh" > "$work/snapshot-$1.jsonl" || stop "snapshot $1 failed"
 }
 
-# Does the watch prove that no pod was born or gone? `wait`: up to this moment. `now`: up to a minute ago at worst.
+# The checks that follow hold only while the watch is not interrupted: `watched` refuses when it was resumed since.
+fresh() { resumed=$(python3 "$here/tools/watch-pods.py" resumed "$work/watch") || stop "cannot read the watch of the pods"; }
+
+# Asks the server anew, every time: was no pod born or gone up to this moment? Takes up to half a minute.
 watched() {
   [ "$(cat "$work/watch/cluster" 2> /dev/null)" = "$id $approved" ] || stop "no watch of the pods on this cluster, by this commit: start 'watch' first, in a second terminal"
-  python3 "$here/tools/watch-pods.py" gate "$work/watch" "$1" ${hooks_ran:+"$hooks_ran"} || stop "nothing more is written: see 'The watch of the pods'"
+  python3 "$here/tools/watch-pods.py" gate "$work/watch" "$context" "$resumed" ${hooks_ran:+"$hooks_ran"} || stop "nothing more is written: see 'The watch of the pods'"
 }
 
 unchanged() {
@@ -165,7 +168,7 @@ unchanged() {
   if [ "$production" = no ] && [ -e "$work/started-ztd-token-store" ]; then hooks_ran=--hooks-ran; fi
   snapshot "$1"
   python3 "$here/tools/compare-snapshots.py" ${hooks_ran:+"$hooks_ran"} "$work/snapshot-before.jsonl" "$work/snapshot-$1.jsonl" || stop "the zone changed"
-  watched wait
+  watched
 }
 
 # The token store's hooks, read only: the four known ones, with the serving image, and the live schema
@@ -190,7 +193,7 @@ schema_current() {
 before() {
   [ ! -e "$work/stored" ] || stop "$work was used already; take a new directory"
   hooks_ran=
-  tools; inputs; cluster; watched wait; provider; statuses; routes before
+  tools; inputs; cluster; fresh; watched; provider; statuses; routes before
   mkdir -p "$work/archive" "$work/stored"
   echo "$id" > "$work/cluster"
   for r in $releases; do
@@ -220,6 +223,9 @@ before() {
 
 known() { case " $releases " in *" $1 "*) ;; *) stop "unknown release $1" ;; esac; }
 
+# No release moved, also not one that this run has not reached yet.
+revisions() { for s in $releases; do at_expected "$s"; done; }
+
 at_expected() {
   at=$(revision "$1") || stop "$1: cannot read the revision"
   [ "$at" = "$(cat "$work/expected-$1")" ] || stop "$1 is at revision $at, not $(cat "$work/expected-$1"): something else wrote"
@@ -229,6 +235,7 @@ at_expected() {
 ready_for() {
   known "$1"
   cluster
+  fresh
   [ -e "$work/before-passed" ] || stop "'before' has not passed in $work"
   read -r commit passed < "$work/before-passed" || stop "cannot read when 'before' passed"
   [ "$commit" = "$approved" ] || stop "'before' passed for another commit"
@@ -245,13 +252,13 @@ ready_for() {
 upgrade() {
   ready_for "$1"
   [ ! -e "$work/started-$1" ] || stop "$1 was already upgraded by this run: use 'check'"
-  # ztd-resource is the first: nothing has been written yet, so a new 'before' is always possible.
+  # ztd-resource is the first: nothing has been written yet, so an old 'before' can be run again.
   if [ "$1" = ztd-resource ]; then
     age=$(($(date +%s) - passed))
     [ "$age" -ge 0 ] || stop "'before' passed in the future: the clock was moved. Run it again, with a new ZTD_WORK"
     [ "$age" -le 3600 ] || stop "'before' passed more than an hour ago: run it again, with a new ZTD_WORK"
   fi
-  provider; statuses; at_expected "$1"
+  provider; statuses; revisions
   routes "$1-ready"
   write "$1"
 }
@@ -261,7 +268,7 @@ repeat() {
   [ -e "$work/started-$1" ] || stop "$1 was not upgraded by this run"
   [ ! -e "$work/repeated" ] || stop "the one repeat of this run was used, for $(cat "$work/repeated")"
   [ -e "$work/repeatable-$1" ] || stop "run 'check $1' first: only it can allow the repeat"
-  provider; statuses "$1"; at_expected "$1"
+  provider; statuses "$1"; revisions
   failed_on_provider_only "$1" || stop "the failure was not ADM-PROVIDER-DOWN alone"
   unchanged "$1-failed"
   routes "$1-failed"
@@ -282,9 +289,10 @@ write() {
   # The warm-up took a while, and a snapshot does not hold Helm's revisions: once more, right before the write.
   cluster
   if [ "${2:-}" = repeat ]; then statuses "$r"; else statuses; fi
-  at_expected "$r"
+  revisions
   inputs
-  watched now
+  # The last thing before the write: nothing that takes time may come between.
+  watched
   echo "$(date -u +%FT%TZ) UPGRADE $r from revision $(cat "$work/expected-$r") ${hooks[*]:-}"
   if [ "${2:-}" = repeat ]; then echo "$r" > "$work/repeated"; fi
   echo $(($(cat "$work/expected-$r") + 1)) > "$work/expected-$r"
@@ -297,14 +305,15 @@ write() {
 
 # Reads only. What a successful upgrade must leave behind.
 finish() {
-  at_expected "$1"
+  fresh
+  revisions
   new=$(cat "$work/expected-$1")
   statuses
   # The zone first: whatever is wrong with the recorded revision, this says whether a live object changed.
   unchanged "$1"
   routes "$1"
   clean "$1" "$new"
-  watched wait
+  watched
   echo "$new" > "$work/done-$1"
   echo "PASS $1: revision $new"
 }
@@ -347,7 +356,7 @@ clean_revision() {
 
 end() {
   for r in $releases; do [ -e "$work/done-$r" ] || stop "$r was not upgraded"; done
-  inputs; cluster; statuses
+  inputs; cluster; fresh; statuses
   moved=
   for r in $releases; do
     at=$(revision "$r") || stop "$r: cannot read the revision"
@@ -359,7 +368,7 @@ end() {
   [ -z "$moved" ] || stop "moved since their upgrade:$moved"
   unchanged end
   routes end
-  watched wait
+  watched
   touch "$work/watch/stop"
   echo "PASS end: the clean revisions above are the rollback targets"
 }
