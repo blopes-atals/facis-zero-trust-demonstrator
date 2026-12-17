@@ -1,0 +1,13 @@
+=== RUN   TestInsistentPeerGetsNothingThroughIngress
+=== RUN   TestInsistentPeerGetsNothingThroughIngress/control,_a_report_that_verifies
+    hostile_peer_test.go:195: ingress: established (mutual_attestation); upstream: received the request; peer: told success=true, read the 71-byte reply
+=== RUN   TestInsistentPeerGetsNothingThroughIngress/invalid_signature
+    hostile_peer_test.go:228: ingress: 1 decision(s), refused (atls: peer not attested); upstream: connection accept tcp 127.0.0.1:33929: i/o timeout; peer: 1 handshake-complete message(s) [{Version:1.2.0 Success:false Error:verifier 127.0.0.1:44297: failed to attest 127.0.0.1:47002: attestation report verification failed}], 0 application bytes
+=== RUN   TestInsistentPeerGetsNothingThroughIngress/report_of_another_session
+    hostile_peer_test.go:228: ingress: 1 decision(s), refused (atls: attestation report not bound to this TLS session); upstream: connection accept tcp 127.0.0.1:44321: i/o timeout; peer: 1 handshake-complete message(s) [{Version:1.2.0 Success:false Error:verifier 127.0.0.1:44067: failed to attest 127.0.0.1:44746: attestation report verification failed}], 0 application bytes
+--- PASS: TestInsistentPeerGetsNothingThroughIngress (1.10s)
+    --- PASS: TestInsistentPeerGetsNothingThroughIngress/control,_a_report_that_verifies (0.02s)
+    --- PASS: TestInsistentPeerGetsNothingThroughIngress/invalid_signature (0.51s)
+    --- PASS: TestInsistentPeerGetsNothingThroughIngress/report_of_another_session (0.51s)
+PASS
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/atls	1.108s

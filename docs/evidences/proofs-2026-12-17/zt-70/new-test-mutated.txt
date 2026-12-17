@@ -1,0 +1,24 @@
+=== RUN   TestInsistentPeerGetsNothingThroughIngress
+=== RUN   TestInsistentPeerGetsNothingThroughIngress/control,_a_report_that_verifies
+    hostile_peer_test.go:195: ingress: established (mutual_attestation); upstream: received the request; peer: told success=true, read the 71-byte reply
+=== RUN   TestInsistentPeerGetsNothingThroughIngress/invalid_signature
+    hostile_peer_test.go:204: the ingress recorded [{Role:ingress Decision:established Reason:mutual_attestation Peer:spiffe://zone-a/gateway Binding:a02776740a0aa8fce37ee299c063f0f2446c83a555ec88017b038157bdf7f7a3 TLSVersion:772 Code: Detail: Train:<nil>}], want one refusal with the reason "atls: peer not attested"
+    hostile_peer_test.go:208: the ingress recorded a channel: {Role:ingress Decision:established Reason:mutual_attestation Peer:spiffe://zone-a/gateway Binding:a02776740a0aa8fce37ee299c063f0f2446c83a555ec88017b038157bdf7f7a3 TLSVersion:772 Code: Detail: Train:<nil>}
+    hostile_peer_test.go:215: the upstream got a connection carrying "GET /through-the-ingress HTTP/1.1\r\nHost: upstream.example\r\n\r\n" (<nil>), want none
+    hostile_peer_test.go:218: the peer read 71 application bytes: "HTTP/1.1 200 OK\r\nContent-Length: 13\r\nConnection: close\r\n\r\nupstream body"
+    hostile_peer_test.go:225: the ingress told the peer {Version:1.2.0 Success:true Error:}, want success false with an error
+    hostile_peer_test.go:228: ingress: 1 decision(s), established (mutual_attestation); upstream: connection <nil>; peer: 1 handshake-complete message(s) [{Version:1.2.0 Success:true Error:}], 71 application bytes
+=== RUN   TestInsistentPeerGetsNothingThroughIngress/report_of_another_session
+    hostile_peer_test.go:204: the ingress recorded [{Role:ingress Decision:established Reason:mutual_attestation Peer:spiffe://zone-a/gateway Binding:dc6abe17a091ad5f407fa20a739e05ad9d487d11b459ce01f01580b7cec92ae4 TLSVersion:772 Code: Detail: Train:<nil>}], want one refusal with the reason "atls: attestation report not bound to this TLS session"
+    hostile_peer_test.go:208: the ingress recorded a channel: {Role:ingress Decision:established Reason:mutual_attestation Peer:spiffe://zone-a/gateway Binding:dc6abe17a091ad5f407fa20a739e05ad9d487d11b459ce01f01580b7cec92ae4 TLSVersion:772 Code: Detail: Train:<nil>}
+    hostile_peer_test.go:215: the upstream got a connection carrying "GET /through-the-ingress HTTP/1.1\r\nHost: upstream.example\r\n\r\n" (<nil>), want none
+    hostile_peer_test.go:218: the peer read 71 application bytes: "HTTP/1.1 200 OK\r\nContent-Length: 13\r\nConnection: close\r\n\r\nupstream body"
+    hostile_peer_test.go:225: the ingress told the peer {Version:1.2.0 Success:true Error:}, want success false with an error
+    hostile_peer_test.go:228: ingress: 1 decision(s), established (mutual_attestation); upstream: connection <nil>; peer: 1 handshake-complete message(s) [{Version:1.2.0 Success:true Error:}], 71 application bytes
+--- FAIL: TestInsistentPeerGetsNothingThroughIngress (0.13s)
+    --- PASS: TestInsistentPeerGetsNothingThroughIngress/control,_a_report_that_verifies (0.03s)
+    --- FAIL: TestInsistentPeerGetsNothingThroughIngress/invalid_signature (0.03s)
+    --- FAIL: TestInsistentPeerGetsNothingThroughIngress/report_of_another_session (0.01s)
+FAIL
+FAIL	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/atls	0.153s
+FAIL

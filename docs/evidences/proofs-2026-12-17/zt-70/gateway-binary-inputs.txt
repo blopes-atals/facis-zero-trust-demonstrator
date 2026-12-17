@@ -1,0 +1,57 @@
+# In-repository files the gateway binary is built from at the candidate f473707a6
+# (go list -deps -tags nodefaults,grpc ./cmd/connector-gateway, CGO_ENABLED=0 GOOS=linux GOARCH=amd64: GoFiles, EmbedFiles, SFiles)
+cmd/connector-gateway/main.go
+internal/atls/atls.go
+internal/atls/classify.go
+internal/atls/config.go
+internal/atls/conn.go
+internal/atls/errors.go
+internal/atls/internal/testhook/testhook.go
+internal/atls/listener.go
+internal/atls/peer.go
+internal/atls/provision/check.go
+internal/atls/provision/image.go
+internal/atls/provision/material.go
+internal/atls/provision/provision.go
+internal/atls/provision/rootfs_linux.go
+internal/connectorgateway/gateway.go
+internal/connectorgateway/train.go
+internal/trainresolve/cache.go
+internal/trainresolve/errors.go
+internal/trainresolve/tcr.go
+internal/trainresolve/trainresolve.go
+
+# git diff --stat d4a681d2 f473707a6 -- <those files, the files of the same list taken at d4a681d2>, deployment/docker/atls-gateway/Dockerfile, go.mod, go.sum
+ internal/atls/provision/image.go        |   7 +
+ internal/atls/provision/rootfs_linux.go | 621 ++++++++++++++++++++++++++++++++
+ 2 files changed, 628 insertions(+)
+# packages of the dependency list (all modules, with versions) at d4a681d2 and not at the candidate, or the reverse:
+(none)
+
+# git diff --stat 276a7473 f473707a6 -- <those files, the files of the same list taken at 276a7473>, deployment/docker/atls-gateway/Dockerfile, go.mod, go.sum
+ internal/atls/config.go                 |   2 +
+ internal/atls/conn.go                   |  88 ++++-
+ internal/atls/provision/image.go        |   7 +
+ internal/atls/provision/rootfs_linux.go | 621 ++++++++++++++++++++++++++++++++
+ 4 files changed, 701 insertions(+), 17 deletions(-)
+# packages of the dependency list (all modules, with versions) at 276a7473 and not at the candidate, or the reverse:
+(none)
+
+# git diff --stat 8717bea6 f473707a6 -- <those files, the files of the same list taken at 8717bea6>, deployment/docker/atls-gateway/Dockerfile, go.mod, go.sum
+ cmd/connector-gateway/main.go           |  10 +-
+ internal/atls/classify.go               |   5 +-
+ internal/atls/config.go                 |   3 +
+ internal/atls/conn.go                   | 159 ++++++--
+ internal/atls/listener.go               |   4 +-
+ internal/atls/peer.go                   |  77 +++-
+ internal/atls/provision/image.go        |   7 +
+ internal/atls/provision/rootfs_linux.go | 621 ++++++++++++++++++++++++++++++++
+ internal/connectorgateway/gateway.go    |  54 ++-
+ internal/connectorgateway/train.go      | 208 +++++++++++
+ internal/trainresolve/cache.go          | 167 +++++++++
+ internal/trainresolve/errors.go         |  96 +++++
+ internal/trainresolve/tcr.go            | 330 +++++++++++++++++
+ internal/trainresolve/trainresolve.go   | 333 +++++++++++++++++
+ 14 files changed, 2021 insertions(+), 53 deletions(-)
+# packages of the dependency list (all modules, with versions) at 8717bea6 and not at the candidate, or the reverse:
+> github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/trainresolve github.com/eclipse-xfsc/facis-zero-trust-demonstrator@

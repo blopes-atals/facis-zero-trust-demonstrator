@@ -1,0 +1,10 @@
+--- internal/atls/peer.go
++++ internal/atls/peer.go (mutated copy, passed with go test -overlay; never written to the repository)
+@@ -107,6 +107,7 @@
+ 	if res == nil {
+ 		return
+ 	}
++	res.Summary.Status = ar.StatusSuccess // MUTATION: ignore a failed report verification
+ 	if r.rewrite != nil && !r.rewrite(res) {
+ 		return
+ 	}

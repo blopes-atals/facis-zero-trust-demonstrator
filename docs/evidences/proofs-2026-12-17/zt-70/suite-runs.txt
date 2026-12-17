@@ -1,0 +1,113 @@
+# go test -count=1 ./internal/atls/... ./internal/connectorgateway/... ./internal/bdd/...   (result lines)
+# golang:1.27.0, 4 CPUs. 'tested commit' is ccdcb469 in its worktree; 'candidate' is f473707a6 extracted with
+# git archive to another directory (no git metadata). Runs 4 to 6 alternated between the two.
+
+## tested commit, run 1
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/atls	111.772s
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/atls/atlstest	0.091s
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/atls/provision	0.247s
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/connectorgateway	7.157s
+--- FAIL: TestFeatures (10.92s)
+FAIL
+FAIL	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/bdd	14.632s
+FAIL
+    Scenario: Attestation Response # ../../features/go/attested-channel.feature:30
+    Error: bdd-zt-030: TestMalformedResponseRejected fail; logs bundles/bdd/evidence/bdd-zt-030/local/local/internal_atls.jsonl
+
+## tested commit, run 2
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/atls	112.176s
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/atls/atlstest	0.047s
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/atls/provision	0.268s
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/connectorgateway	7.180s
+--- FAIL: TestFeatures (9.85s)
+FAIL
+FAIL	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/bdd	12.813s
+FAIL
+    Scenario: Attestation Response # ../../features/go/attested-channel.feature:30
+    Error: bdd-zt-030: TestMalformedResponseRejected fail; logs bundles/bdd/evidence/bdd-zt-030/local/local/internal_atls.jsonl
+
+## tested commit, run 3
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/atls	115.052s
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/atls/atlstest	0.394s
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/atls/provision	0.433s
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/connectorgateway	7.360s
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/bdd	21.753s
+
+## tested commit, run 4
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/atls	109.834s
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/atls/atlstest	0.225s
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/atls/provision	0.326s
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/connectorgateway	7.229s
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/bdd	19.184s
+
+## tested commit, run 5
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/atls	110.120s
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/atls/atlstest	0.054s
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/atls/provision	0.313s
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/connectorgateway	7.194s
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/bdd	13.587s
+
+## tested commit, run 6
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/atls	112.183s
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/atls/atlstest	0.202s
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/atls/provision	0.327s
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/connectorgateway	7.281s
+--- FAIL: TestFeatures (11.91s)
+FAIL
+FAIL	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/bdd	17.071s
+FAIL
+    Scenario: Verification Result Message # ../../features/go/attested-channel.feature:42
+    Error: bdd-zt-032: TestMalformedResponseRejected fail; logs bundles/bdd/evidence/bdd-zt-032/local/local/internal_atls.jsonl
+
+## candidate, run 1
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/atls	109.620s
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/atls/atlstest	0.197s
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/atls/provision	0.414s
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/connectorgateway	7.223s
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/bdd	18.591s
+
+## candidate, run 2
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/atls	109.086s
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/atls/atlstest	0.194s
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/atls/provision	0.709s
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/connectorgateway	7.518s
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/bdd	18.075s
+
+## candidate, run 3
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/atls	109.172s
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/atls/atlstest	0.148s
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/atls/provision	0.335s
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/connectorgateway	7.369s
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/bdd	16.676s
+
+## candidate, run 4
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/atls	106.890s
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/atls/atlstest	0.058s
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/atls/provision	0.309s
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/connectorgateway	7.310s
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/bdd	13.708s
+
+## candidate, run 5
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/atls	106.527s
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/atls/atlstest	0.053s
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/atls/provision	0.253s
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/connectorgateway	7.198s
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/bdd	16.418s
+
+## candidate, run 6
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/atls	109.640s
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/atls/atlstest	0.061s
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/atls/provision	0.279s
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/connectorgateway	7.215s
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/bdd	17.493s
+
+## TestMalformedResponseRejected alone
+go test -count=400 -v -run '^TestMalformedResponseRejected$' ./internal/atls
+candidate:     397 passed, 3 failed (not JSON 1, unknown version 2)
+tested commit: 396 passed, 4 failed (not JSON 2, unknown version 2)
+every failure: modes_test.go:379: the server sent a message that is not JSON
+
+the package's test binary, 400 fresh processes, 4 at a time, twice,
+-test.run '^(TestModeOnTheWire|TestClientModeOnTheWire|TestMalformedResponseRejected)$'
+tested commit: 3 and 1 processes failed of 400
+candidate:     5 and 3 processes failed of 400
