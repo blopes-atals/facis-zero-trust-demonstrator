@@ -1,0 +1,23 @@
+# From the two-zone run of 17 December (commit 61485d7c2): kubectl -n ztd-data get pods,...,peerauthentication,authorizationpolicy -o wide,
+# taken by the proof at its end (data-plane-a.txt and data-plane-b.txt of the run's output directory, which is not committed).
+# Pods: name, READY, STATUS only (addresses and node names left out).
+
+## zone a
+pod/ztd-atls-gateway-egress-5886674675-dk8gg 2/2 Running
+pod/ztd-atls-gateway-ingress-c987549d4-xdksg 2/2 Running
+pod/ztd-caller-c6f6b8b89-4ptlg 2/2 Running
+pod/ztd-echo-c757884f9-p9tr9 2/2 Running
+peerauthentication.security.istio.io/ztd-atls-gateway-tls STRICT
+authorizationpolicy.security.istio.io/ztd-atls-gateway-callers ALLOW
+authorizationpolicy.security.istio.io/ztd-atls-gateway-public ALLOW
+authorizationpolicy.security.istio.io/ztd-echo-from-gateway ALLOW
+
+## zone b
+pod/ztd-atls-gateway-egress-b6b655874-j6xqm 2/2 Running
+pod/ztd-atls-gateway-ingress-79d85c787f-48s7p 2/2 Running
+pod/ztd-caller-c6f6b8b89-qvpb8 2/2 Running
+pod/ztd-echo-c757884f9-9sdcg 2/2 Running
+peerauthentication.security.istio.io/ztd-atls-gateway-tls STRICT
+authorizationpolicy.security.istio.io/ztd-atls-gateway-callers ALLOW
+authorizationpolicy.security.istio.io/ztd-atls-gateway-public ALLOW
+authorizationpolicy.security.istio.io/ztd-echo-from-gateway ALLOW

@@ -108,6 +108,7 @@ nav:
       - "Published release verified again from its set, with a control: v0.1.0-rc.5, 11 Dec": evidences/release-verified-2026-12-11/README.md
       - "Admission policy package published to the client registry, read back and verified: 15 Dec": evidences/policy-package-published-2026-12-15/README.md
       - "Acceptance proofs of 17 Dec: ZT-70 Refused Connection": evidences/proofs-2026-12-17/ZT-70.md
+      - "Acceptance proofs of 17 Dec: ZT-34 Proxy Integration": evidences/proofs-2026-12-17/ZT-34.md
   - Architecture decisions:
       - Overview: adr/index.md
       - Decision ledger: adr/decision-ledger.md

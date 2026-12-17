@@ -1,0 +1,28 @@
+$ helm version --short
+v4.3.0+gbec5b06
+
+$ helm lint deployment/helm/atls-gateway -f deployment/helm/atls-gateway/ci/values.yaml
+==> Linting deployment/helm/atls-gateway
+[INFO] Chart.yaml: icon is recommended
+
+1 chart(s) linted, 0 chart(s) failed
+
+$ helm template ztd-atls-gateway deployment/helm/atls-gateway -n ztd-data -f deployment/helm/atls-gateway/ci/values.yaml | grep '^kind:' | sort | uniq -c
+      2 kind: AuthorizationPolicy
+      1 kind: CiliumNetworkPolicy
+      4 kind: ConfigMap
+      2 kind: Deployment
+      3 kind: NetworkPolicy
+      1 kind: PeerAuthentication
+      2 kind: Service
+      1 kind: ServiceAccount
+
+# golang:1.27.0, at 28e3af2c0
+$ go test -count=1 ./internal/connectorgateway/... ./cmd/connector-gateway/...
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/connectorgateway	7.309s
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/cmd/connector-gateway	10.581s
+$ go test -count=1 -v -run '^TestGatewayProof$' ./internal/connectorgateway   (result lines)
+--- PASS: TestGatewayProof (6.12s)
+    --- PASS: TestGatewayProof/HTTP (3.05s)
+    --- PASS: TestGatewayProof/GRPC (0.02s)
+    --- PASS: TestGatewayProof/NoPlainTLSFallback (3.00s)

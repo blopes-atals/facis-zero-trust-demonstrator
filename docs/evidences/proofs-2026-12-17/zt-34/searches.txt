@@ -1,0 +1,32 @@
+# Searches at the candidate f473707a6 (worktree at 28e3af2c0, which adds only a test file and docs/evidences)
+
+$ grep -rlniE 'gatewayclass|httproute|gateway\.networking\.k8s\.io|IngressClass' --include=*.go .
+(no file)
+
+$ grep -rlniE 'gatewayclass|httproute|gateway\.networking\.k8s\.io' . (outside .git)
+docs/adr/decision-ledger.md
+docs/atls-gateway.md
+docs/evidences/trust-anchor-zone-b-dry-run-2026-12-09/README.md
+docs/specifications.md
+
+$ grep -rnE '^kind: *(Ingress|Gateway|GatewayClass|HTTPRoute|IngressClass)' deployment scripts
+deployment/helm/orce/templates/orce.yaml:124:kind: Ingress
+deployment/helm/facis-ztd-keycloak/templates/new-deployment.yaml:129:kind: Ingress
+deployment/helm/application-service/templates/ingress.yaml:3:kind: Ingress
+
+$ grep -nE 'k8s\.io|client-go|controller-runtime' go.mod
+(no line)
+
+# Every local branch and every remote-tracking branch already fetched (415 refs, no fetch):
+$ git grep -l -i -E 'gatewayclass|httproute|gateway\.networking\.k8s\.io|sigs\.k8s\.io/gateway-api|controller-runtime' <ref> -- '*.go' '*.yaml' '*.yml' '*.tpl' go.mod
+(no file at any ref)
+
+$ git log --all --oneline -i -E --grep='gatewayclass|httproute|gateway api|proxy integration|ingress resource|ZT-34'
+e19edbd1f State which bulletin verdicts hold as installed and what a rollback reopens
+d68eeb838 State which bulletin verdicts hold as installed and what a rollback reopens
+a9ba2c53a docs(secrets): limit istio-reader's Gateway API read to gateways
+# the three commits change documentation only (deployment/docker/README.md, docs/dependencies.md, scripts/install-zone/README.md; docs/secrets.md)
+
+# The same 415 refs, Go files and go.mod only:
+$ git grep -l -E 'k8s\.io/(client-go|api|apimachinery)|networking\.k8s\.io/v1' <ref> -- '*.go' go.mod
+(no file at any ref)
