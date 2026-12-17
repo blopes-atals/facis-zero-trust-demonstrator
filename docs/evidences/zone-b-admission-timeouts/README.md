@@ -1,8 +1,24 @@
 # Zone B: longer admission time limits (plan)
 
-**Status: prepared, not applied.** Nothing in this page has been done in a zone. It runs after the
-demonstration, on its own, and only with the approval of the zone's owner and of the project lead. The
-values 6, 8 and 10 s are candidates: the final ones come from the measurements in step 2 and step 4.
+**Status: approved as a measurement plan, not applied.** The project lead approved it as a plan on 17 December
+2026. Nothing in this page has been done in a zone, apart from reads. Merging this change and the upgrades are
+**not** approved yet. The values 6, 8 and 10 s are candidates: the final ones come from the measurements.
+
+## Conditions of the approval
+
+Nothing starts before the demonstration of Friday 18 December 2026 has ended. After it, each part below needs the
+confirmation of the project lead and of the zone's operator at that time.
+
+| Part | Conditions |
+|---|---|
+| Before any upgrade | The whole scope of the webhooks is checked, only the authorised fields change, and the revision to go back to is validated (steps 1 and 3) |
+| 1. Metrics | Port-forward on localhost only; each replica identified; two samples 10 minutes apart; the connections closed (step 2) |
+| 2. Temporary pod in `default` | Namespace confirmed, unique name, approved image by digest, limited duration, deletion confirmed. It measures the access to the registry; the time of a cold verification is measured on each replica (step 2) |
+| 3. Three upgrades | Only with the measurements done, the corrections of this change reviewed, and an exclusive window with the way back ready. The last one replaces the provider's pods and empties both caches: go on only with 2 replicas and 2 endpoints ready, the routes working and admission validated (step 3) |
+| 4. Validation | Single requests with `--dry-run=server` only (step 4) |
+
+**Not in this pass:** scaling the provider to zero, and many requests at once. A test of unavailability needs
+a window and an approval of its own ([below](#not-in-this-pass)).
 
 Requirements served: ZT-02 and ZT-72 (signed-image admission).
 
@@ -20,7 +36,9 @@ finishes within 1 s, so the first request for an image is refused with `ADM-PROV
 What stays the same:
 
 - The webhook's scope (`facis.ztd/admission-proof=true`) and `failurePolicy: Fail`. The script checks both
-  after every step.
+  after every step. Gatekeeper's configuration holds a second webhook, `check-ignore-label.gatekeeper.sh`, for
+  changes to the labelled namespaces themselves, with `failurePolicy: Ignore`. Its time limit comes from the
+  same value and changes too; nothing else of it does.
 - A time-out is neither a refusal for a missing signature nor an approval. It answers `ADM-PROVIDER-DOWN`,
   which refuses the object that time and is never cached. Only a verification that finished is cached: 5 minutes
   if the image is good, 30 s if not.
@@ -78,8 +96,10 @@ more time-outs) and lasted about 23 s from the first time-out to the last.
 **The risk in zone A.** Today no workload is affected, because the labelled namespaces are empty. The same
 fault starts on the day `ztd-data` is labelled (12 pods, 9 Deployments and 1 DaemonSet): its first admissions meet
 cold caches, a 1 s limit and `failurePolicy: Fail`. A rollout, a restart or a pod that has to be recreated can
-then be refused until it is repeated, and a Helm release can end as `failed`. Decide zone A's limits before
-labelling `ztd-data`. This plan does not change zone A.
+then be refused until it is repeated, and a Helm release can end as `failed`. This plan does not change zone A.
+
+Before `ztd-data` is labelled, the author of this plan prepares the measurement and the proposal for zone A, and the project
+lead and the zone's owner approve its limits and its validation.
 
 ## What reads could not measure
 
@@ -92,104 +112,166 @@ The commands are in step 2. **They act on the zone and need approval**, as does 
 
 ## Steps
 
+`tools/measure.sh` does the reads and the measurements. It stores nothing in the zone: it reads, opens
+port-forwards on `127.0.0.1`, and sends creates with `--dry-run=server`, one at a time.
+
 ```bash
 export KUBECONFIG=<zone B kubeconfig> BIN=<folder with the pinned Gatekeeper chart archive>
-out=<private folder>    # the outputs are not masked
+out=<new private folder>; mkdir -m 700 "$out"    # the outputs are not masked
+m=docs/evidences/zone-b-admission-timeouts/tools/measure.sh
+pods=<folder of the two pod manifests of the zone B admission proof>
 ```
 
 ### 1. Before (reads only)
 
 ```bash
 scripts/admission/timeouts.sh show    # expected: 3 2 1
+$m state "$out/before"
+jq '.webhooks | map(del(.clientConfig.caBundle))' "$out/before"
+jq '.selectedNamespaces, .readyEndpoints' "$out/before"
 kubectl -n gatekeeper-system get pods
-kubectl get constraints
-helm history gatekeeper -n gatekeeper-system; helm history admission -n gatekeeper-system
 ```
+
+Check the **whole scope** of the webhooks by eye: for both, the namespace and object selectors, the rules, the match
+policy, the failure policy and the time limit; and no mutating webhook of Gatekeeper. On 17 December 2026 the
+webhooks selected `ztd-m3-b`, `ztd-adm-001` and `ztd-adm-002`.
 
 Go on only with both provider pods ready, no rollout under way and no other work in the zone.
 
-### 2. Measure with the present limits (needs approval: port-forward, one temporary pod)
+### 2. Measure with the present limits (needs approval: port-forward, dry-runs, one temporary pod)
 
-Misses per replica, read twice, 10 minutes apart. The difference is that replica's misses:
+**Metrics of each replica**, two samples 10 minutes apart. The script names each replica by pod and UID, prints the
+difference, closes the connections, and refuses the samples if a replica was replaced or restarted:
 
 ```bash
-for p in $(kubectl -n gatekeeper-system get pods -l app.kubernetes.io/name=ztd-admission-provider -o name); do
-  kubectl -n gatekeeper-system port-forward "$p" 19090:9090 >/dev/null & f=$!; sleep 3
-  if kill -0 "$f"; then curl -sf http://127.0.0.1:19090/metrics > "$out/metrics-$(date -u +%H%M%S)-${p##*/}"; fi; kill "$f"; wait "$f" 2>/dev/null
-done
-grep -E '^[a-z_]*(cache_(hits|misses)_total |system_errors_total |verdicts_total|_seconds_(sum|count))' "$out"/metrics-*
+$m samples "$out/samples"
 ```
 
-The path to the registry: 16 requests in a row, as many as one verification makes, from a pod in a namespace
-the webhook does not select:
+**Cold verification on each replica.** This works with the 1 s limit: a request that times out leaves the
+verification running, and the next one for the same image waits for it. The script sends the pod again, one request at a
+time, until there is a verdict, and gives the time between which it came. It waits 330 s before each further
+sample, so that the caches have expired:
 
 ```bash
-kubectl -n default run ztd-registry-latency --rm -i --restart=Never --image=<curl image by digest> --command -- \
-  sh -c 'for i in $(seq 16); do curl -s -o /dev/null -w "%{time_connect} %{time_total}\n" https://ghcr.io/v2/; done'
+$m cold "$out/cold-signed" "$pods/pod-signed.yaml" signed 10
+$m cold "$out/cold-unsigned" "$pods/pod-unsigned.yaml" unsigned 2
 ```
 
-This gives the cost of a request, not of a verification. The verification itself is measured in step 4. If the
-command is interrupted, remove the pod: `kubectl -n default delete pod ztd-registry-latency`.
+- Ten samples take about 50 minutes. The API server chooses the replica, not the script: repeat in a new folder until **each
+  replica** has at least 10 signed samples.
+- The answer is to the whole pod, so it includes the sidecar's image when that is cold too.
+- If an audit (every 60 s) or another admission runs at the same time, the script stops, because the request cannot be given
+  to one replica. The samples before that one stay valid; start again in a new folder.
+- It also shows that **a time-out is not remembered**: after the time-outs, the same replica gives the true verdict
+  within 25 s, and a stored refusal would last 30 s. In the code, `ADM-PROVIDER-DOWN` is never put in the cache, and
+  the test `TestSlowVerificationCompletesDetached` covers it.
 
-**A time-out is not remembered** can only be shown now, while the 1 s limit still causes one on a provider that
-stays up. A stored refusal would last 30 s, so the repeat must come **within 30 s of the time-out**: keep one port-forward
-open to each replica, on two local ports, instead of the loop above. With the signed pod manifest and
-`--dry-run=server`, and both replicas' metrics before and after each request:
-
-1. Send it until the answer is `verification did not finish within 1s`. The replica whose
-   `ztd_admission_verdicts_total{code="ADM-PROVIDER-DOWN"}` rose is the one that timed out.
-2. Wait 10 s, then send it again until that same replica answers (its `cache_hits_total` rises by one). The answer must be
-   admitted. A stored time-out would be refused. If that took more than 30 s from the time-out, the sample proves
-   nothing: wait 5 minutes for the caches to expire and start again.
-
-In the code, `ADM-PROVIDER-DOWN` is never put in the cache, and the test
-`TestSlowVerificationCompletesDetached` covers a request that times out.
-
-### 3. Raise (needs approval: changes the zone)
+**Access to the registry**, from a temporary pod: 16 requests in a row, about as many as one verification makes.
+First confirm the namespace: `default` must not be selected by the admission webhooks or by the mesh.
 
 ```bash
-for r in gatekeeper admission; do    # must print nothing
+kubectl get ns default -o jsonpath='{.metadata.labels}{"\n"}'    # only kubernetes.io/metadata.name
+p=ztd-registry-latency-$(openssl rand -hex 4)
+kubectl -n default get pod "$p"    # must answer NotFound
+kubectl create -f - <<EOF
+apiVersion: v1
+kind: Pod
+metadata: {name: $p, namespace: default}
+spec:
+  activeDeadlineSeconds: 120
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  restartPolicy: Never
+  securityContext: {runAsNonRoot: true, runAsUser: 65532, seccompProfile: {type: RuntimeDefault}}
+  containers:
+    - name: curl
+      image: docker.io/curlimages/curl:8.10.1@sha256:d9b4541e214bcd85196d6e92e2753ac6d0ea699f0af5741f8c6cccbfcf00ef4b
+      command: [sh, -c, 'for i in \$(seq 16); do curl -s -m 5 -o /dev/null -w "%{http_code} %{time_connect} %{time_total}\\n" https://ghcr.io/v2/; done']
+      resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {cpu: 100m, memory: 64Mi}}
+      securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+EOF
+kubectl -n default wait --for=jsonpath='{.status.phase}'=Succeeded "pod/$p" --timeout=130s
+kubectl -n default logs "$p" > "$out/registry-access"
+kubectl -n default delete pod "$p" --wait --timeout=60s
+kubectl -n default get pod "$p"    # must answer NotFound: the deletion is confirmed
+```
+
+The image is the one the repository's charts already use for their checks; the lead confirms it with the part. Run the last two
+commands whatever the others answered. The expected HTTP status is 401: the registry answers without a login. This gives
+the cost of a request, not of a verification.
+
+### 3. Raise (needs approval: changes the zone, in an exclusive window)
+
+Only with the measurements of step 2 and the final values chosen from them; the commands show the candidates.
+
+**Check first that only the authorised fields would change.** These are the time limit of the two webhooks, the
+Provider's `timeout` and the verifier's `--request-timeout`:
+
+```bash
+$m state "$out/start"; $m compare "$out/before" "$out/start"    # nothing changed since step 1
+for r in gatekeeper admission; do    # must print nothing: the zone is as its releases say
   helm get manifest "$r" -n gatekeeper-system | kubectl diff -n gatekeeper-system -f -
 done
-DRY_RUN=1 scripts/admission/timeouts.sh 10 8 6    # must list only time limits
-scripts/admission/timeouts.sh 10 8 6
+DRY_RUN=1 scripts/admission/timeouts.sh 10 8 6    # must list only those fields
 ```
 
 The loop and the `DRY_RUN=1` command send server-side dry runs, which store nothing.
 
-### 4. Validate (needs approval: server dry-runs, port-forward, one interruption of the provider)
+**Validate the revision to go back to.** Both releases must be `deployed`, with no later revision, and hold 3, 2 and
+1 s. Only the lines with limits are printed, because the `admission` manifest holds a private key:
 
-Use the two pod manifests of the zone B admission proof, sent with `--dry-run=server`, so that no pod is
-created. Read both replicas' metrics, as in step 2, before and after each request.
+```bash
+for r in gatekeeper admission; do
+  helm history "$r" -n gatekeeper-system -o json | jq -r --arg r "$r" '.[-1] | [$r, .revision, .status, .chart] | @tsv'
+  n=$(helm history "$r" -n gatekeeper-system -o json | jq -r '.[-1].revision')
+  helm get manifest "$r" -n gatekeeper-system --revision "$n" | grep -E '^  (timeoutSeconds|timeout):|--request-timeout='
+  helm get manifest "$r" -n gatekeeper-system --revision "$n" | sed '/^[[:space:]]*$/d' | openssl dgst -sha256 > "$out/way-back-$r"
+done
+```
+
+On 17 December 2026 they were revision 5 of `gatekeeper` and revision 10 of `admission`. The way back is
+`timeouts.sh` (step 5), not a rollback to these revisions; they are what its result is compared with.
+
+**Then one upgrade at a time.** Each command changes one limit. After each, compare, and see that the way back is ready:
+
+```bash
+scripts/admission/timeouts.sh 10 2 1    # 1: webhook
+$m state "$out/after-1"; $m compare "$out/before" "$out/after-1"; DRY_RUN=1 scripts/admission/timeouts.sh 3 2 1
+scripts/admission/timeouts.sh 10 8 1    # 2: Provider
+$m state "$out/after-2"; $m compare "$out/before" "$out/after-2"; DRY_RUN=1 scripts/admission/timeouts.sh 3 2 1
+scripts/admission/timeouts.sh 10 8 6    # 3: verifier; replaces the provider's pods and empties both caches
+kubectl -n gatekeeper-system rollout status deploy/ztd-admission-provider --timeout=120s
+$m state "$out/after-3"; $m compare "$out/before" "$out/after-3"; DRY_RUN=1 scripts/admission/timeouts.sh 3 2 1
+```
+
+`compare` fails if anything but the time limits differs: the webhooks' scope and failure policy, the trusted keys, the
+constraints, the provider's pod template and replicas, the selected namespaces, or the number of ready endpoints of any
+Service in `gatekeeper-system` and in the selected namespaces. After any failure, stop and go back.
+
+**After the third upgrade go on only if all of this holds**, otherwise go back:
+
+- two provider pods ready, and `jq '.readyEndpoints["gatekeeper-system/ztd-admission-provider"]' "$out/after-3"` prints 2;
+- the routes work. Zone B has no Istio route and no Ingress: its routes are the Services of `ztd-m3-b`. Ready endpoints alone do
+  not show that a route works, so the zone's operator also sends a request through its entries, as before the window;
+- admission is validated: checks 1 and 2 of step 4.
+
+### 4. Validate (needs approval: port-forward and server dry-runs)
+
+Single requests with `--dry-run=server` only, so no pod is created. The script sends them one at a time.
 
 | # | Check | How | Passes when |
 |---|---|---|---|
-| 1 | Cold admission on **each** replica | Send the signed pod. Repeat more than 5 minutes later, when the cache has expired, until each replica has answered cold | Every one admitted at the first try. `cache_misses_total` rises by one on one replica; its `_seconds_sum` rises by the latency |
-| 2 | Exact refusal | Send the unsigned pod | The answer is only `[ztd-verified-images] ADM-UNSIGNED: no valid signature by a trusted key for …/fixtures/unsigned@sha256:…` |
-| 3 | Provider failure | Scale the provider to 0, wait until its pods are gone (`kubectl wait --for=delete`), send both pods, scale back to 2 and wait for the rollout | Both refused with `ADM-PROVIDER-DOWN`, within 10 s, and not with `ADM-UNSIGNED` |
-| 4 | Recovery | After check 3, send both pods again | Signed admitted, unsigned refused with `ADM-UNSIGNED` |
-| 5 | Latency | At least 10 cold samples per replica from check 1 | The slowest is below the verifier's limit with a margin |
-| 6 | Many cold images at once | Right after check 3 and **before check 4**, while both caches are empty, run the command below the table. Read both replicas' metrics just before and just after | Every object accepted, with `cache_misses_total` at 0 on both replicas before and above 0 after. The slowest answer is the one that counts for the final values |
-| 7 | Audit | Read the next 30 minutes of audits | No `ADM-PROVIDER-DOWN`, and the length of a cold audit is known |
+| 1 | Cold admission on **each** replica | `$m cold "$out/raised-signed" "$pods/pod-signed.yaml" signed 10`; repeat until each replica has answered cold 10 times | Every line says `time-outs before it: none`: admitted at the first request |
+| 2 | Exact refusal | `$m cold "$out/raised-unsigned" "$pods/pod-unsigned.yaml" unsigned 2` | The script accepts only `ADM-UNSIGNED` for this; in `requests.txt` the image is `…/fixtures/unsigned@sha256:…` |
+| 3 | Latency | The lines of check 1, last value (the time in the provider) | The slowest is below the verifier's limit with a margin |
+| 4 | Audit | Read the next 30 minutes of audits | No `ADM-PROVIDER-DOWN`, and the length of a cold audit is known |
 
-```bash
-kubectl -n ztd-m3-b get pods,deploy,ds -o name | xargs -P 30 -I{} sh -c 'a=$(date +%s)
-  r=$(kubectl -n ztd-m3-b annotate "{}" ztd-check=1 --overwrite --dry-run=server -o name 2>&1); echo "$(( $(date +%s) - a )) s $r"' | sort -n
-```
+- The buckets of the provider's histogram end at 2 s, so the script uses the sum. It is printed with six significant
+  digits, which is enough soon after the provider restarted.
+- In the minute after the third upgrade, one `connection refused` is possible while the Service is updated.
 
-- Check 6 sends about 20 updates at once to the zone's own namespace. For those seconds a real admission there can be
-  delayed or refused. Old ReplicaSets are left out: their images are no longer in use and may not verify.
-- If a miss was already counted before check 6, an audit (every 60 s) came first and the run was not cold: repeat from
-  check 3. An object refused with `did not finish within 6s` shows only that 6 s is too short, not how long
-  the verification needs.
-- A sample counts only if no audit ran meanwhile, that is, if the two replicas' `_seconds_count` rose by one in all.
-- The buckets of the histogram end at 2 s. Above that only `_seconds_sum` tells the time. It is printed with six
-  significant digits, so take the samples soon after the provider restarted.
-- Check 3 refuses every create and update in the three namespaces while it lasts. Keep it under two minutes. If
-  anything stops, the first command is `kubectl -n gatekeeper-system scale deploy ztd-admission-provider --replicas=2`.
-- In the minute after the scale-back, one `connection refused` is possible while the Service is updated.
-
-**Final values.** Verifier: above the slowest cold sample, also in check 6, with a margin. Provider: 2 s more. Webhook: 2 s more
+**Final values.** Verifier: above the slowest cold sample of any replica, with a margin. One verification at a time is
+measured, so the margin must allow for several at once, which this pass does not test. Provider: 2 s more. Webhook: 2 s more
 again, 30 s at most. If the verifier would need more than about 10 s, do not raise further: shorten the
 verification instead (requests in parallel, or a cache renewed before it expires).
 
@@ -199,7 +281,16 @@ verification instead (requests in parallel, or a cache renewed before it expires
 scripts/admission/timeouts.sh 3 2 1    # verifier, then Provider, then webhook
 ```
 
-This restarts the provider's pods, so the caches are empty again. Go back when a check of step 4 fails, when a
+Then compare with the state and the revisions from before:
+
+```bash
+$m state "$out/back"; $m compare "$out/before" "$out/back"    # limits 3, 2, 1s after
+for r in gatekeeper admission; do
+  helm get manifest "$r" -n gatekeeper-system | sed '/^[[:space:]]*$/d' | openssl dgst -sha256 | cmp - "$out/way-back-$r" && echo "$r: as before"
+done
+```
+
+Going back restarts the provider's pods, so the caches are empty again. Go back when a check of step 4 fails, when a
 namespace outside the three is affected, or when an admission takes longer than 10 s. `helm rollback` is not used: it would
 restore one release without regard to the other.
 
@@ -216,6 +307,15 @@ A run that stopped half way is safe, because the order holds after each step:
   `WEBHOOK_TIMEOUT=10`. Until it runs, the zone has no admission control. If the Provider object was removed,
   it needs `PROVIDER_TIMEOUT=8` in the same way.
 
+## Not in this pass
+
+These tests need a window and an approval of their own. Until they are done, what they would show is not known:
+
+- **The provider unavailable** (scaled to zero): that every create and update in the labelled namespaces is refused with
+  `ADM-PROVIDER-DOWN` within 10 s, and that admission recovers. It was seen on `kind` only.
+- **Many cold images at once:** whether some verifications pass 6 s when a replica works on 8 of them. The risk below
+  stays open.
+
 ## Risks
 
 - **Less admission capacity when the registry or the provider is slow.** Gatekeeper reviews a limited number of objects at
@@ -226,7 +326,7 @@ A run that stopped half way is safe, because the order holds after each step:
   that sent it, which the whole cluster shares, so rollouts elsewhere can slow down.
 - **Many cold images at once.** A replica runs 8 verifications at a time. 22 cold images at 2.0 to 4.4 s need about 6 to
   13 s, so some can pass 6 s even with a healthy registry. The verifier's step itself empties the caches.
-  Check 6 measures this.
+  **This pass does not measure it.**
 - **Who can cause it:** anyone who may create pods, or send dry runs, in a labelled namespace, with many different digests.
 - **A provider that does not answer holds each admission for up to 8 s**, instead of 2 s. It is refused all
   the same.
@@ -234,7 +334,7 @@ A run that stopped half way is safe, because the order holds after each step:
   when repeated.
 - **A cold audit gets longer.** It checks one object at a time. With 22 images at 2.0 to 4.4 s each it would take about
   45 to 100 s, more than the 60 s between audits. Today it stops waiting after 1 s per image. What Gatekeeper does then
-  was not checked; check 7 shows it.
+  was not checked; check 4 of step 4 shows it.
 - **Two replicas are two caches.** One cold admission warms only the replica that answered.
 - **`install.sh` from a checkout without this change puts the limits back in the wrong order.** With this change it refuses,
   before it changes anything, limits other than the installed ones: pass `WEBHOOK_TIMEOUT`, `PROVIDER_TIMEOUT` and
@@ -265,9 +365,14 @@ chart, 17 December 2026. It shows that the steps work, **not** the zone's latenc
 | `install.sh` on the raised zone with the default limits, one limit missing, an old snapshot, or limits that cannot be read | Refused, nothing changed |
 | Provider object deleted, then `install.sh` with `RESTORE=1` | Refused without `PROVIDER_TIMEOUT`; with `PROVIDER_TIMEOUT=8` the limits are 10, 8, 6 |
 | Both releases compared with the live objects, then again with the webhook's `failurePolicy` edited by hand | Nothing printed; the edit is printed |
-| The commands for the metrics, the comparison with the live objects and check 6 | They work (check 6 with two pods only) |
+| This pass with `tools/measure.sh`: state, samples, three single upgrades with a comparison after each, and back | Only the time limits differed each time; at the end both the state and the `admission` manifest were those of before |
+| Cold signed pod, 1 s limit, three samples, two of them 330 s apart | Each time two time-outs, then admitted by the same replica: verdict in at most 3.0 to 3.2 s |
+| Cold signed pod, 6 s limit | Admitted at the first request, 3.3 s in the provider |
+| The same pod again at once; a sample while other creates are sent | Both refused as samples: answered from the cache; not to be given to one replica |
+| Cold unsigned pod, 1 s limit | `ADM-UNSIGNED` at the first request, 0.4 s in the provider |
+| The temporary pod in `default` | 16 answers with status 401, about 0.3 s each; deletion confirmed |
 
-Not rehearsed: which replica answered, a cold audit, many cold images at once, and a verification longer than
+Not rehearsed: ten samples in a row, a cold audit, many cold images at once, and a verification longer than
 6 s. `scripts/admission/timeouts_test.sh` covers the order, failed and killed upgrades and the refusals without
 a cluster, and runs in CI.
 
