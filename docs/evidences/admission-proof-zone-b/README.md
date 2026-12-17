@@ -73,8 +73,9 @@ differs.
 
 No workload, label, policy or release is changed. A pod is the run's own only when its annotation holds the
 run's id. The script reads that before it deletes, and the deletion names the pod's UID, so the API server
-refuses it for any other pod. During the clean-up it ignores signals; if the API server does not answer,
-this can take several minutes.
+refuses it for any other pod. During the clean-up it ignores signals; if the API server does not answer, this
+can take several minutes. A create that got no answer is waited for, 40 s from the request, before its pod is
+recorded as gone.
 
 | Verdict | Exit | Meaning |
 |---|---|---|
@@ -89,6 +90,7 @@ Only when the record says `LEFT BEHIND`, or the machine stopped during the run. 
 in its first line.
 
 ```bash
+export KUBECONFIG=<zone B kubeconfig>    # in another cluster NotFound would look like a clean zone
 run=<run id>; pod=ztd-admission-proof-signed-$run    # then the same with "unsigned"
 kubectl -n ztd-m3-b get pod "$pod" -o json | jq -r '.metadata | [.uid, .annotations["facis.ztd/admission-proof-run"]] | @tsv'
 ```
@@ -101,7 +103,8 @@ printf '{"apiVersion":"v1","kind":"DeleteOptions","preconditions":{"uid":"%s"}}'
   | kubectl delete --raw "/api/v1/namespaces/ztd-m3-b/pods/$pod" -f -
 ```
 
-A `Conflict` answer means that the pod is another one: leave it.
+A `Conflict` answer means that the pod is another one: leave it. At the end the first command must answer
+`NotFound`.
 
 Do not run it while other work changes zone B: the script compares the namespace's other pods before and
 after, and a restart caused elsewhere fails the proof.
@@ -144,9 +147,10 @@ day, made with the previous version of the script.
 | Sidecar injected in `ztd-m3-b` | `proxy-runtime@sha256:7686c8cb78cf18fb0ddaacd5525aaa8bfda60db78dc42b34c59cdec31d2a2910` |
 | Verification provider | `admission-provider@sha256:fd7227229be96e2c5fb5c43bfa46b70b9974821af1f12d40c316938c864c176d` |
 
-The audit count of `ztd-verified-images` is not stable: 0 in the earlier record, 21 at 00:20 and at 01:45.
-These are time-outs of the verifier, not unsigned images. They also refuse real admissions. Cause, figures and
-consequences: [verifier-timeouts.md](verifier-timeouts.md). `check` records the count and does not judge it.
+The audit count of `ztd-verified-images` is not stable: 0 in both committed records, but for example 21 in the
+audit of 00:20. These are time-outs of the verifier, not unsigned images. They also refuse real admissions.
+Cause, figures and consequences: [verifier-timeouts.md](verifier-timeouts.md). `check` records the count and
+does not judge it.
 
 Where the live zone differs from this repository:
 
@@ -159,11 +163,12 @@ Where the live zone differs from this repository:
 
 ## What is tested, and what is not yet
 
-`tools/prove_test.sh` runs the script against a simulated `kubectl`, with no cluster: 45 cases. Four may pass:
+`tools/prove_test.sh` runs the script against a simulated `kubectl`, with no cluster: 47 cases. Four may pass:
 normal; a time-out followed by the refusal; a create whose answer was lost; a deletion that worked at the
 second try. Among the others: an admitted unsigned pod; time-outs only; the refusal followed by a time-out or
 any other line; another's pod that takes the name after a lost answer, at an interruption or just before the
-deletion (it stays); one replica, one ready replica or one ready endpoint; a key that does not decode.
+deletion (it stays); this run's own pod stored after an interruption (it is deleted); one replica, one ready
+replica or one ready endpoint; a key that does not decode.
 
 The deletion by UID was also tried on a real API server (kind, Kubernetes 1.35.8): with another UID it answers
 `Conflict` and the pod stays.

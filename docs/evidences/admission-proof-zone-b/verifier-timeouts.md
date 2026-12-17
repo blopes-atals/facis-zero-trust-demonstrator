@@ -5,12 +5,16 @@ Nothing was written to the zone, no `exec` and no port-forward was used.
 
 ## Conclusion
 
-**The time-outs are structural, not a passing fault, and they also refuse real admissions.** The verifier
-gives a request 1 s. An image it has not verified in the last 5 minutes needs about 16 registry requests,
-one after the other, which take longer than that. The first request for such an image is therefore refused
-with `ADM-PROVIDER-DOWN`; the verification goes on in the background and its result is cached, so a later
-request to the same replica is answered at once.
+**The time-outs are most likely structural, not a passing fault, and they also refuse real admissions.** The
+verifier gives a request 1 s. An image it has not verified in the last 5 minutes needs about 16 registry
+requests, one after the other. In the zone this takes more than 1 s nearly every time; that the length of the
+chain is the reason, and not a slow path to the registry, is inferred from the code and from the timings
+below. The first request for such an image is therefore nearly always refused with `ADM-PROVIDER-DOWN`; the
+verification goes on in the background and its result is cached, so a later request to the same replica is
+answered at once.
 
+- **It fails closed.** A time-out refuses the object; it never admits an image that was not verified. In an
+  audit it means that the object was not checked that time, neither good nor bad.
 - It is not load: the audit asks for one object at a time, and the provider uses 1m of CPU.
 - It is not limited to the audit: an isolated admission of an image that is not cached meets the same limit.
 - It will happen again until the limits or the verifier change. Repeating the request is the only remedy
@@ -113,11 +117,14 @@ webhook pods are empty too: `--log-denies=false`. No log of these pods reaches b
 ## What it means for the next steps
 
 - **A redeployment of releases** sends `UPDATE` for each Deployment, and Helm does not repeat a refused
-  request: the release ends as `failed`, with the running pods untouched. Server dry-runs just before it
+  request: the release ends as `failed`. The running pods go on, but Helm may already have applied other objects
+  of the release, so it has to be compared before it is repeated. Server dry-runs just before it
   warm the cache, but may reach only one replica. Two refusals in a row are possible, so a plan that allows
   one repeat in the whole run can stop on this alone.
-- **The proof** repeats each create up to six times, 5 s apart. It needs the two replicas warm for
-  `fixtures/app`, so one or two time-outs at the start are expected. A time-out never counts as the refusal.
+- **A pod that has to be recreated**, for example after the loss of a node, can be refused in the same way until
+  its controller tries again.
+- **The proof** repeats each create up to six times, 5 s apart. Both replicas start cold for `fixtures/app` and
+  either may answer, so one or two time-outs at the start are expected. A time-out never counts as the refusal.
 - **After the demonstration** the fix is in the limits or in the verifier: for example a longer webhook,
   provider and verifier limit (in that order, each larger than the next), requests in parallel, or a cache
   that is renewed before it expires. Within the present 3 s and 2 s there is little room: the chain took 2 s

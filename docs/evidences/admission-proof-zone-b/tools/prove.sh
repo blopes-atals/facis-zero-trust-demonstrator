@@ -15,10 +15,11 @@ CLUSTER_UID=a39ae8ea-ac02-4aec-9c13-cda127b17e2d   # zone B's kube-system namesp
 TRUST_DOMAIN=zone-b.trust.facis.cloud
 IDENTITY="spiffe://$TRUST_DOMAIN/ns/$NS/sa/default"
 TRIES="${TRIES:-6}" PAUSE="${PAUSE:-5}"
+SETTLE="${SETTLE:-40}"   # seconds after which an unanswered create (30 s limit) can no longer store its pod
 here=$(cd "$(dirname "$0")" && pwd); repo=$(cd "$here/../../../.." && pwd)
 manifests=$(cd "$here/../manifests" && pwd)
 key="$repo/docs/contracts/keys/interim-cosign.pub"
-[ $# -eq 3 ] || { sed -n '2,8p' "$0" >&2; exit 2; }
+[ $# -eq 3 ] || { sed -n '2,10p' "$0" >&2; exit 2; }
 mode=$1; export KUBECONFIG=$2; out=$3
 case "$mode" in check|run) ;; *) echo "first argument: check or run" >&2; exit 2 ;; esac
 [ -r "$KUBECONFIG" ] || { echo "kubeconfig not readable" >&2; exit 2; }
@@ -31,7 +32,7 @@ run=$(openssl rand -hex 8)
 [[ "$run" =~ ^[0-9a-f]{16}$ ]] || { echo "no random run id" >&2; exit 2; }
 OWNER=facis.ztd/admission-proof-run
 SIGNED=ztd-admission-proof-signed-$run UNSIGNED=ztd-admission-proof-unsigned-$run
-failures=0; doubts=0; asked=""; cleaned=0
+failures=0; doubts=0; asked=""; cleaned=0; due_signed=0; due_unsigned=0
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 # Addresses (IPv4, also with - or _, and IPv6), hosts in URLs and network errors, and local paths.
 mask() {
@@ -85,15 +86,16 @@ look() {
 }
 # Deletes this run's pods. Every name that was sent is read again: a pod without this run's annotation is
 # left alone, and the deletion names the UID just read, so the API server refuses it for any other pod.
-# A name whose create has no answer yet may still appear: it is read three times before it counts as absent.
+# A pod whose create was not answered may still appear, even when a later attempt was answered: until due_* (in
+# SECONDS, SETTLE after the last such request) it does not count as absent.
 remove() {
-  local p n unread admitted
+  local p n unread admitted due
   [ "$cleaned" -eq 0 ] || return 0
   trap '' INT TERM HUP
   cleaned=1
   [ -z "$asked" ] || note "cleaning up; signals are ignored until it ends (minutes, if the API server does not answer)"
   for p in $asked; do
-    unread=0; admitted=0
+    unread=0; admitted=0; due=$due_signed; [ "$p" != "$UNSIGNED" ] || due=$due_unsigned
     for n in 1 2 3 4 5 6 7 8 9 10 11 12; do
       look "$p"
       case "$found" in
@@ -101,12 +103,17 @@ remove() {
           [ "$p" != "$UNSIGNED" ] || [ "$admitted" -eq 1 ] || { admitted=1; fail "an unsigned pod of this run exists"; }
           printf '{"apiVersion":"v1","kind":"DeleteOptions","preconditions":{"uid":"%s"}}' "$uid" \
             | k delete --raw "/api/v1/namespaces/$NS/pods/$p" -f - >/dev/null 2>&1 ;;
-        absent) [ "$n" -lt 3 ] || break ;;
+        absent)
+          while [ "$found" = absent ] && [ "$SECONDS" -lt "$due" ]; do
+            sleep 1; look "$p"
+          done
+          [ "$found" != absent ] || break ;;
         foreign) break ;;
         *) unread=$((unread + 1)); [ "$unread" -lt 4 ] || break ;;
       esac
-      [ "$n" -eq 12 ] || sleep "$PAUSE"
+      sleep "$PAUSE"
     done
+    [ "$found" != own ] || look "$p"    # the last deletion may have worked
     case "$found" in
       absent) pass "$p gone" ;;
       foreign) doubt "$p is not this run's pod: left alone" ;;
@@ -216,11 +223,13 @@ REFUSED+="[ztd-verified-images] ADM-UNSIGNED: no valid signature by a trusted ke
 #   unknown    a mixed answer, no verdict, or a create that could not be confirmed
 # A time-out or an unreachable verifier proves nothing: the request is sent again, up to TRIES times.
 attempt() {
-  local n=1 answer status
+  local n=1 answer status before=0
   asked="$asked $2"
   while :; do
+    eval "before=\$due_$1 due_$1=$((SECONDS + SETTLE))"    # until it is answered
     answer=$(sed "s/RUN/$run/" "$manifests/pod-$1.yaml" | k create -o name -f - 2>&1); status=$?
     printf '%s attempt %s exit %s\n%s\n' "$(now)" "$n" "$status" "$(mask <<<"$answer")" >> "$out/$1-create.txt"
+    if [ "$status" -eq 0 ] || grep -q '^Error from server (' <<<"$answer"; then eval "due_$1=$before"; fi
     look "$2"
     case "$found" in
       own) [ "$status" -eq 0 ] || note "      $1: the create's answer was lost; the pod has this run's annotation"
@@ -240,7 +249,7 @@ attempt() {
   done
 }
 
-attempt signed "$SIGNED"
+attempt signed "$SIGNED"; signed_uid=$uid
 if [ "$result" = unknown ]; then
   doubt "no verdict on the signed pod: see signed-create.txt"
 elif [ "$result" != created ]; then
@@ -256,6 +265,7 @@ else
     images: [(.spec.initContainers[]?, .spec.containers[]) | {name, image}],
     running: [(.status.initContainerStatuses[]?, .status.containerStatuses[]?) | {name, imageID, ready, started, state: (.state | keys[0])}]}' \
     -n "$NS" get pod "$SIGNED"; then
+    expect "the pod read is the one created (UID)" "$(jq -r .uid "$out/signed-pod.json")" "$signed_uid"
     expect "signed pod phase" "$(jq -r .phase "$out/signed-pod.json")" Running
     expect "signed pod's sidecar" "$(jq -r '.running[] | select(.name == "istio-proxy") | "\(.state) ready=\(.ready)"' "$out/signed-pod.json")" "running ready=true"
     expect "signed pod's sidecar image" "$(jq -r '.images[] | select(.name == "istio-proxy") | .image' "$out/signed-pod.json")" "$sidecar"
@@ -268,7 +278,10 @@ else
   k -n "$NS" exec "$SIGNED" -c istio-proxy -- pilot-agent request GET certs 2>/dev/null \
     | jq '[.certificates[]?.cert_chain[]? | {identity: [.subject_alt_names[]?.uri], validFrom: .valid_from, expires: .expiration_time}]' \
       > "$out/signed-pod-identity.json" 2>/dev/null
-  if jq -e --arg id "$IDENTITY" '[.[].identity[]? | select(. == $id)] | length > 0' "$out/signed-pod-identity.json" >/dev/null 2>&1; then
+  look "$SIGNED"
+  if [ "$found" != own ] || [ "$uid" != "$signed_uid" ]; then
+    fail "the signed pod changed while its certificate was read"
+  elif jq -e --arg id "$IDENTITY" '[.[].identity[]? | select(. == $id)] | length > 0' "$out/signed-pod-identity.json" >/dev/null 2>&1; then
     pass "signed pod holds its mesh identity: $IDENTITY"
   else
     fail "the sidecar of the signed pod does not show the identity $IDENTITY"

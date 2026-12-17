@@ -50,6 +50,7 @@ case "$args" in
           webhook) echo 'Error from server (InternalError): error when creating "STDIN": Internal error occurred: failed calling webhook "validation.gatekeeper.sh": context deadline exceeded' >&2; exit 1 ;;
           network) echo 'Unable to connect to the server: dial tcp 192.0.2.7:443: i/o timeout' >&2; exit 1 ;;
           refusedconn) echo 'The connection to the server api.zone.example.test:443 was refused - did you specify the right host or port?' >&2; exit 1 ;;
+          appears) if once late; then (sleep 3; echo "uid-u $id" > "$STATE/unsigned") > /dev/null 2>&1 & lost; fi ;;    # stored after the next attempt was refused
           late) if once late; then echo "uid-u $id" > "$STATE/unsigned"; lost; fi; exists ;;
           lateforeign) if once late; then echo "uid-f other" > "$STATE/unsigned"; lost; fi; exists ;;
           mesh) echo 'Error from server (Forbidden): pods is forbidden: ValidatingAdmissionPolicy proxy-takes-spire-socket denied request: capture rule' >&2; exit 1 ;;
@@ -68,6 +69,7 @@ case "$args" in
           lost) if once lost; then echo "uid-s $id" > "$STATE/signed"; lost; fi; exists ;;
           foreign) if once lost; then echo "uid-f other" > "$STATE/signed"; lost; fi; exists ;;       # the answer is lost, then another's pod has the name
           foreignint) echo "uid-f other" > "$STATE/signed"; interrupt; lost ;;
+          tardy) (sleep 3; echo "uid-s $id" > "$STATE/signed") > /dev/null 2>&1 & interrupt; lost ;;    # stored after the interruption
           lostint) echo "uid-s $id" > "$STATE/signed"; interrupt; lost ;;
         esac
         echo "uid-s $id" > "$STATE/signed"; echo created; exit 0 ;;
@@ -81,13 +83,11 @@ case "$args" in
     mv "$STATE/$kind" "$STATE/gone-$kind"; exit 0 ;;
   *" wait "*) [ "$CASE" != interrupted ] || { interrupt; sleep 1; }
     [ "$CASE" != notready ]; exit ;;
-  *" exec "*) sa=default; [ "$CASE" != identity ] || sa=other
+  *" exec "*) [ "$CASE" != exchanged ] || echo "uid-f other" > "$STATE/signed"
+    sa=default; [ "$CASE" != identity ] || sa=other
     printf '{"certificates":[{"cert_chain":[{"subject_alt_names":[{"uri":"spiffe://zone-b.trust.facis.cloud/ns/ztd-m3-b/sa/%s"}],"valid_from":"a","expiration_time":"b"}]}]}\n' "$sa"; exit 0 ;;
   *"get pod ztd-admission-proof-"*" -o json"*)
     [ "$CASE" != unread ] || [ "$kind" != unsigned ] || { echo 'Unable to connect to the server: EOF' >&2; exit 1; }
-    if [ "$CASE" = appears ] && [ "$kind" = unsigned ]; then    # stored only after the refusal was checked
-      echo x >> "$STATE/looks"; [ "$(wc -l < "$STATE/looks")" -ne 3 ] || tail -1 "$STATE/sent" | sed 's/^[^ ]*/uid-u/' > "$STATE/unsigned"
-    fi
     [ -e "$STATE/$kind" ] || nf
     read -r uid id < "$STATE/$kind"
     run=$F; [ "$CASE" != digest ] || run=sha256:$D
@@ -121,11 +121,11 @@ chmod +x "$work/bin/kubectl" "$work/bin/openssl"
 
 bad=0; n=0
 wrong() { echo "BAD  $*"; bad=$((bad + 1)); }
-# try <case> <expected exit> <pods left> <text the verdict must hold>
+# try <case> <expected exit> <pods left> <text the verdict must hold> [seconds an unanswered create is waited for]
 try() {
   local status left text ok=ok
   n=$((n + 1)); STATE="$work/state-$1"; mkdir "$STATE"
-  CASE=$1 PAUSE=0 TRIES=3 PATH="$work/bin:$PATH" "$here/prove.sh" run "$work/kubeconfig" "$work/record-$1" > "$work/$1.log" 2>&1; status=$?
+  CASE=$1 PAUSE=0 TRIES=3 SETTLE=${5:-0} PATH="$work/bin:$PATH" "$here/prove.sh" run "$work/kubeconfig" "$work/record-$1" > "$work/$1.log" 2>&1; status=$?
   left=0; [ ! -e "$STATE/signed" ] || left=$((left + 1)); [ ! -e "$STATE/unsigned" ] || left=$((left + 1))
   text=$(cat "$work/record-$1/verdict.txt")
   [ "$status" -eq "$2" ] && [ "$left" -eq "$3" ] && grep -qF -- "$4" <<<"$text" || ok=BAD
@@ -143,7 +143,7 @@ try lost 0 0 "the create's answer was lost; the pod has this run's annotation"
 # The unsigned pod exists, or is refused for something else: FAIL.
 try admitted 1 0 'unsigned pod admitted'
 try late 1 0 'unsigned pod admitted'
-try appears 1 0 'an unsigned pod of this run exists'    # seen only at clean-up
+try appears 1 0 'an unsigned pod of this run exists' 8    # seen only at clean-up
 try mesh 1 0 'refused for another reason'
 try otherimage 1 0 'refused for another reason'
 # No whole, single and confirmed refusal: INCONCLUSIVE.
@@ -156,12 +156,14 @@ try swap 3 1 "is not this run's pod: left alone"
 try foreignint 130 1 "is not this run's pod: left alone"
 try interrupted 130 0 'VERDICT FAIL: interrupted'
 try lostint 130 0 'VERDICT FAIL: interrupted'
+try tardy 130 0 'VERDICT FAIL: interrupted' 8; [ -e "$work/state-tardy/gone-signed" ] || wrong "tardy: the late pod was not deleted"
 try nodelete 3 1 'LEFT BEHIND'
 try delonce 0 0 'VERDICT PASS'
 # The signed pod.
 try refused 1 0 'signed pod refused'
 try notready 1 0 'not Ready in 180 s'
 try identity 1 0 'does not show the identity'
+try exchanged 1 1 'the signed pod changed while its certificate was read'
 try digest 1 0 'containers running their declared digest: expected'
 try sidecar 1 0 "signed pod's sidecar image: expected"
 try restart 1 0 "other pods changed"
