@@ -10,7 +10,7 @@
 # The record holds selected fields only: no address, no Secret, no token.
 set -uo pipefail
 umask 077
-export LC_ALL=C    # text is matched byte by byte: in another locale grep can drop a line that holds an invalid byte
+export LC_ALL=C    # text is matched byte by byte: in another locale grep can drop a line with an invalid byte (see also readable)
 NS=ztd-m3-b
 CLUSTER_UID=a39ae8ea-ac02-4aec-9c13-cda127b17e2d   # zone B's kube-system namespace
 TRUST_DOMAIN=zone-b.trust.facis.cloud
@@ -202,7 +202,7 @@ fi
 # printable ASCII, means that the count is not known.
 LOG='--vmodule=round_trippers=6,with_retry=6'
 RECORD='^I[0-9]{4} [0-9:.]+ +[0-9]+ round_trippers\.go:[0-9]+\] "Response" verb="(GET|POST)" url="https://([^]"/: []+|\[[0-9a-f:]+\])(:[0-9]+)?/[^": ]*" status="[^"]*" milliseconds=[0-9]+$'
-LOG_PIECE='round_trippers|with_retry|Retry-After|"Response"|verb="|milliseconds='
+LOG_PIECE='[IWEF][0-9]{4} +[0-9]{2}:[0-9]{2}|round_trippers|with_retry|Retry-After|"Response"|verb="|milliseconds='
 readable() { case "$1" in *[!\ -~$'\n\t']*) return 1 ;; esac; }
 # split_output <output>: sets records (the whole records it begins with) and answer (all that follows them).
 split_output() {

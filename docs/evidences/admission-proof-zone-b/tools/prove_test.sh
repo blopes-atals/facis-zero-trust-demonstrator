@@ -116,6 +116,8 @@ case "$args" in
           signedexists) echo "uid-s $id" > "$STATE/signed"; exists ;;    # the first answer says that the pod was already there
           signeddenied) echo "uid-s $id" > "$STATE/signed"; deny "$down"$'\n''Get "https://api.zone.example.test:443/x": net/http: request timed out' ;;
           taillost) echo "uid-s $id" > "$STATE/signed"; answered ''; echo 'I1217 01:02:03.000005 5 round_trip' >&2; args=""; lost ;;
+          joinedlost) echo "uid-s $id" > "$STATE/signed"; answered ''    # the start of a record, joined to the end of a lost answer
+            echo 'error: error when creating "STDIN": Post "https://api.zone.example.test:443/x": read: connection reset by peerI1217 01:02:03.000003 5 round_tri' >&2; exit 1 ;;
           lost) if once lost; then echo "uid-s $id" > "$STATE/signed"; lost; fi; exists ;;
           foreign) if once lost; then echo "uid-f other" > "$STATE/signed"; lost; fi; exists ;;       # the answer is lost, then another's pod has the name
           foreignint) echo "uid-f other" > "$STATE/signed"; interrupt; lost ;;
@@ -223,7 +225,7 @@ LC_ALL=$utf8 try byteslate 1 0 'an unsigned pod of this run exists' 8; [ -e "$wo
 # A piece of a record that holds no word of the log: before the record, before the pod's name, before a lost answer.
 try head 3 0 'not shown to come from a single create (requests: 1, incomplete log)'
 try tail 3 0 "not shown to come from a single create (requests: 1, with more than the pod's name)"
-try taillost 3 0 'not shown to come from a single create (requests: 1, with an answer that is not a lost one)'
+for c in taillost joinedlost; do try "$c" 3 0 'not shown to come from a single create (requests: 1, incomplete log'; done
 # The signed pod exists, but the create's answer contradicts it.
 for c in signedexists signeddenied; do try "$c" 3 0 'not shown to come from a single create (requests: 1, with an answer that is not a lost one)'; done
 # Two records joined inside the address, a request to another address, a damaged verb.
@@ -271,7 +273,7 @@ done
 for c in ghost ghostlate mixedthen lostthen existsthen downlost resent resentdown nolog otherhook cut cutretry joined wrongstatus lineother lineunsigned linehook bytes byteslate bytesmixed bytesdown forged statustext spliced address verb; do
   [ "$(grep -c -- '-unsigned-' "$work/state-$c/sent")" -eq 1 ] || wrong "$c: the unsigned create was sent again"
 done
-for c in signedghost signedmixed signedline cutsigned head tail taillost signedexists signeddenied; do
+for c in signedghost signedmixed signedline cutsigned head tail taillost joinedlost signedexists signeddenied; do
   [ "$(grep -c -- '-signed-' "$work/state-$c/sent")" -eq 1 ] || wrong "$c: the signed create was sent again"
 done
 for c in openssl badkey; do [ ! -e "$work/record-$c/trust.json" ] || wrong "$c: a fingerprint was recorded"; done
