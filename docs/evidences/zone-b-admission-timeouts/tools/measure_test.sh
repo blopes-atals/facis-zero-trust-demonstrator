@@ -10,8 +10,8 @@ cat > "$work/bin/kubectl" <<'STUB'
 down='Error from server (Forbidden): error when creating "STDIN": admission webhook "validation.gatekeeper.sh" denied the request: [ztd-verified-images] ADM-PROVIDER-DOWN: verification did not finish within 6s'
 case "$*" in
   *current-context*) echo stub ;;
-  *port-forward*pod/p1*) echo "Forwarding from 127.0.0.1:1001 -> 9090"; exec sleep 97531 ;;
-  *port-forward*pod/p2*) echo "Forwarding from 127.0.0.1:1002 -> 9090"; exec sleep 97531 ;;
+  *port-forward*pod/p1*) echo "Forwarding from 127.0.0.1:1001 -> 9090"; echo $$ >> "$STATE.pids"; exec sleep 97531 ;;
+  *port-forward*pod/p2*) echo "Forwarding from 127.0.0.1:1002 -> 9090"; echo $$ >> "$STATE.pids"; exec sleep 97531 ;;
   *"get pods"*) jq -n '{items: [("p1", "p2") | {metadata: {name: ., uid: .}, status: {conditions: [{type: "Ready", status: "True"}], containerStatuses: [{restartCount: 0}]}}]}' ;;
   *create*) cat > /dev/null; echo x >> "$STATE"; n=$(grep -c . "$STATE")
     case "$CASE-$n" in late-1|both-1|both-2) echo "$down" >&2; exit 1 ;; mixed-1) printf '%s\nother\n' "$down" >&2; exit 1 ;; esac
@@ -23,8 +23,9 @@ cat > "$work/bin/curl" <<'STUB'
 n=$(grep -c . "$STATE"); other=0; [ "$CASE" != both ] || [ "$n" -eq 0 ] || { other=1; n=$((n - 1)); }
 case "$*" in *:1002/*) n=$other ;; esac
 misses=$n; [ "$CASE" != cached ] || misses=0
+sum=${SUM:-$n.5}
 [ "$CASE" != hostile ] || n='ports[$(touch${IFS}$STATE.run)]'
-printf 'ztd_admission_cache_misses_total %s\nztd_admission_request_duration_seconds_count %s\nztd_admission_request_duration_seconds_sum %s.5\n' "$misses" "$n" "${n//[!0-9]/}"
+printf 'ztd_admission_cache_misses_total %s\nztd_admission_request_duration_seconds_count %s\nztd_admission_request_duration_seconds_sum %s\n' "$misses" "$n" "$sum"
 STUB
 chmod +x "$work/bin/kubectl" "$work/bin/curl"
 printf 'kind: Pod\nmetadata:\n  name: x-RUN\n' > "$work/pod.yaml"
@@ -37,6 +38,8 @@ check() { # <name> <wanted exit> <wanted text> <command...>
 m="$here/measure.sh"; export CASE
 cold() { CASE=$1; check "cold $1" "$2" "$3" "$m" cold "$work/out-$1" "$work/pod.yaml" signed; }
 cold first 0 'time-outs: replica 1 0, replica 2 0, in the provider: 1000 ms'
+# The sums as Go prints them: the shortest exact value, here up to 17 decimals.
+for SUM in 0.30000000000000004 3.4028234567890123 1.2345678901234567e-05 1.234567e+06; do export SUM; rm -rf "$work/out-first"; cold first 0 'in the provider: 0 ms'; done; unset SUM
 cold late 0 'time-outs: replica 1 1, replica 2 0, in the provider: not measured'
 cold both 0 'time-outs: replica 1 1, replica 2 1, in the provider: not measured'
 cold cached 1 'answered from its cache: not cold'
@@ -44,10 +47,13 @@ cold mixed 1 'not the expected answer for the signed pod'
 cold hostile 1 'a metric is not a plain number'
 CASE=hostile check "samples hostile" 1 'a metric is not a plain number' "$m" samples "$work/out-samples" 0
 [ ! -e "$STATE.run" ] || { echo "BAD  a metric ran a command"; bad=$((bad + 1)); }
-CASE=first; : > "$STATE"; PATH="$work/bin:$PATH" "$m" samples "$work/out-term" 86420 > "$work/term.log" 2>&1 & pid=$!
+# running: whether a port-forward of this test is still alive, or the pause of the script it ran
+running() { local p; while read -r p; do ! kill -0 "$p" 2>/dev/null || return 0; done < "$STATE.pids"; pgrep -f "sleep $pause\$" > /dev/null; }
+pause=$((100000 + $$))    # only this run's
+CASE=first; : > "$STATE"; : > "$STATE.pids"; PATH="$work/bin:$PATH" "$m" samples "$work/out-term" "$pause" > "$work/term.log" 2>&1 & pid=$!
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do ! grep -q 'sample 1 read' "$work/term.log" || break; sleep 0.5; done
-start=$SECONDS; kill -TERM "$pid"; wait "$pid"; n=$((n + 1))
-if [ $((SECONDS - start)) -le 5 ] && grep -q 'port-forwards closed' "$work/term.log" && ! pgrep -f 'sleep (97531|86420)' > /dev/null; then echo "ok   an interruption closes everything at once"; else echo "BAD  interruption"; bad=$((bad + 1)); fi
+start=$SECONDS; : "${pid:?}"; kill -TERM "$pid"; wait "$pid"; n=$((n + 1))
+if [ $((SECONDS - start)) -le 5 ] && grep -q 'port-forwards closed' "$work/term.log" && ! running; then echo "ok   an interruption closes everything at once"; else echo "BAD  interruption"; bad=$((bad + 1)); fi
 
 jq -n '{webhooks: [{name: "a", failurePolicy: "Fail", timeoutSeconds: 3}], gatekeeperMutatingWebhooks: [], provider: {url: "u", timeout: 2}, trust: {k: "v"},
   deployments: ({"a": 1, "b": 2, "ztd-admission-provider": 2} | map_values({replicas: ., template: {spec: {containers: [{args: ["--request-timeout=1s", "--x"]}]}}})),

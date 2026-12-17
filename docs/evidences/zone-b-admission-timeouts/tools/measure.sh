@@ -97,6 +97,7 @@ open() {
   [ "$(wc -l < "$work/replicas")" -eq 2 ] || die "two ready provider replicas are needed"
   while read -r n u _; do names[i]=$n; uids[i]=$u; i=$((i + 1)); done < "$work/replicas"
   for i in 0 1; do
+    : > "$work/forward-$i"    # the loop below may read it before kubectl has started
     kubectl -n "$NS" port-forward --address 127.0.0.1 "pod/${names[i]}" :9090 > "$work/forward-$i" 2>&1 & pids[i]=$!
     port=""
     for j in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
@@ -116,7 +117,7 @@ metrics() { # <replica index> <file>
 number=0
 value() {
   number=$(awk -v n="$2" '$1 == n {print $2; f = 1} END {if (!f) print 0}' "$1")
-  if [ "${3:-}" = decimal ]; then [[ "$number" =~ ^[0-9]{1,15}(\.[0-9]{1,15})?(e[+-]?[0-9]{1,2})?$ ]]; else [[ "$number" =~ ^(0|[1-9][0-9]{0,15})$ ]]; fi ||
+  if [ "${3:-}" = decimal ]; then [[ "$number" =~ ^[0-9]{1,20}(\.[0-9]{1,20})?(e[+-]?[0-9]{1,2})?$ ]]; else [[ "$number" =~ ^(0|[1-9][0-9]{0,15})$ ]]; fi ||
     die "a metric is not a plain number"
 }
 rise() { local b; value "$1" "$3"; b=$number; value "$2" "$3"; number=$((number - b)); }    # <before> <after> <metric>
