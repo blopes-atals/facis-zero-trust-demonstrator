@@ -35,13 +35,13 @@ OWNER=facis.ztd/admission-proof-run
 SIGNED=ztd-admission-proof-signed-$run UNSIGNED=ztd-admission-proof-unsigned-$run
 failures=0; doubts=0; asked=""; cleaned=0; due_signed=0; due_unsigned=0; sending=""
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
-# Addresses (IPv4, also with - or _, and IPv6), hosts in URLs and network errors, and local paths.
+# Addresses (IPv4, also with - or _, and IPv6), hosts in URLs, with a port or in network errors, and local paths.
 mask() {
   local own_home=${HOME:-}; own_home=${own_home%/}
   sed -E -e "s#${repo}#<repository>#g" -e "s#${own_home:-/nonexistent}(/|\$|[ \"'])#<home>\1#g" -e 's#(/home|/Users)/[^/" ]+#<home>#g' \
     -e 's#(https?://|dial tcp )[^/" ]+#\1<host>#g' -e 's/lookup [^ :"]+/lookup <host>/g' \
     -e 's/(connection to the server )[^ ]+/\1<host>/g' -e 's/x509: .*/x509: <certificate error>/' \
-    -e 's/([0-9]{1,3}[._-]){3}[0-9]{1,3}/<address>/g' \
+    -e 's/([0-9]{1,3}[._-]){3}[0-9]{1,3}/<address>/g' -e 's/[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+:[0-9]{1,5}/<host>/g' \
     -e 's/([0-9a-fA-F]{1,4}:){3,7}[0-9a-fA-F]{1,4}/<address>/g' -e 's/([0-9a-fA-F]{1,4}:)+:[0-9a-fA-F:]*/<address>/g'
 }
 note() { echo "$(now) $(mask <<<"$*")" | tee -a "$out/verdict.txt"; }
@@ -201,7 +201,9 @@ fi
 # records of one request each, then the answer. A piece of that log (LOG_PIECE) in the answer, or a byte that is not
 # printable ASCII, means that the count is not known.
 LOG='--vmodule=round_trippers=6,with_retry=6'
-RECORD='^I[0-9]{4} [0-9:.]+ +[0-9]+ round_trippers\.go:[0-9]+\] "Response" verb="(GET|POST)" url="https://([^]"/: []+|\[[0-9a-f:]+\])(:[0-9]+)?/[^": ]*" status="[^"]*" milliseconds=[0-9]+$'
+# One address, so that two joined ones do not pass for it: of a request, and of a connection.
+URL='https://([^]"/: []+|\[[0-9a-f:]+\])(:[0-9]+)?/[^": ]*' ADDRESS='([0-9.]+|\[[0-9a-f:]+\]):[0-9]+'
+RECORD='^I[0-9]{4} [0-9:.]+ +[0-9]+ round_trippers\.go:[0-9]+\] "Response" verb="(GET|POST)" url="'$URL'" status="[^"]*" milliseconds=[0-9]+$'
 LOG_PIECE='[IWEF][0-9]{4} +[0-9]{2}:[0-9]{2}|round_trippers|with_retry|Retry-After|"Response"|verb="|milliseconds='
 readable() { case "$1" in *[!\ -~$'\n\t']*) return 1 ;; esac; }
 # split_output <output>: sets records (the whole records it begins with) and answer (all that follows them).
@@ -254,7 +256,7 @@ stored_or_not() {
 # The first words of an answer of kubectl.
 KNOWN='(Error from server |The Pod "|Unable to connect to the server: |The connection to the server |error: |(Get|Post) "https://)'
 # A lost answer of a create, whole, in the words of kubectl. One in other words is not taken for a lost one.
-LOST='^error: error when creating "STDIN": Post "https://[^" ]+": (EOF|read tcp [^ ]+: read: connection reset by peer|(net/http: request canceled|context deadline exceeded) \(Client\.Timeout exceeded while awaiting headers\)|http2: client connection lost)$'
+LOST='^error: error when creating "STDIN": Post "'$URL'": (EOF|read tcp '$ADDRESS-\>$ADDRESS': read: connection reset by peer|(net/http: request canceled|context deadline exceeded) \(Client\.Timeout exceeded while awaiting headers\)|http2: client connection lost)$'
 # count_requests <exit status> <pod name>: from the output raw, sets answer and sent: "1" only when the log is whole,
 # holds one POST, that POST's HTTP status is the one of the answer, and the answer to a success is the pod's name.
 count_requests() {
@@ -296,7 +298,7 @@ only_known() {
 # got one line that is NO_VERDICT from its first to its last character. Any other unclear answer is final, because a
 # later one would hide it, and so is a create that succeeded, whatever the read says.
 NO_VERDICT='^Error from server (\(Forbidden\): error when creating "STDIN": admission webhook "validation\.gatekeeper\.sh" denied the request: \[ztd-verified-images\] ADM-PROVIDER-DOWN: (verification did not finish within [0-9.]+m?s|verification still in progress; retry|verification capacity exhausted|too many verifications in progress)'
-NO_VERDICT+='|\(InternalError\): error when creating "STDIN": Internal error occurred: failed calling webhook "validation\.gatekeeper\.sh": (failed to call webhook: Post "https://[^" ]+": )?(context deadline exceeded|dial tcp [^ ]+: connect: connection refused))$'
+NO_VERDICT+='|\(InternalError\): error when creating "STDIN": Internal error occurred: failed calling webhook "validation\.gatekeeper\.sh": (failed to call webhook: Post "'$URL'": )?(context deadline exceeded|dial tcp '$ADDRESS': connect: connection refused))$'
 attempt() {
   local n=1 raw answer status sent posts code
   asked="$asked $2"
@@ -316,7 +318,7 @@ attempt() {
     case "$found" in
       own) if [ "$status" -ne 0 ]; then
           # Lost means no HTTP status at all: any other answer contradicts a single create that stored the pod.
-          if [[ "$sent" = 1 && "$posts" == *' status="" '* && "$answer" =~ $LOST ]]; then
+          if [[ "$sent" = 1 && "$posts" == *' status="" '* && "$answer" != *$'\n'* && "$answer" =~ $LOST ]]; then
             note "      $1: the create's answer was lost; the pod has this run's annotation"
           else
             sent="$sent, with an answer that is not a lost one"

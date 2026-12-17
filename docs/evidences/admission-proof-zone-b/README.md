@@ -181,7 +181,7 @@ Where the live zone differs from this repository:
 
 ## What is tested, and what is not yet
 
-`tools/prove_test.sh` runs the script against a simulated `kubectl`, with no cluster: 94 cases. Seven may pass:
+`tools/prove_test.sh` runs the script against a simulated `kubectl`, with no cluster: 100 cases. Seven may pass:
 normal; a time-out followed by the refusal; a create whose answer was lost, in three forms; a deletion that worked at the
 second try; one failed read of the signed pod. Among the others: an admitted unsigned pod; time-outs only; the
 refusal followed by a time-out or any other line; a create that succeeded but is not found, or an unclear

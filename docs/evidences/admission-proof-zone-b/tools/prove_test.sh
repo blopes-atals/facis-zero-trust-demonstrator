@@ -83,6 +83,7 @@ case "$args" in
           forged) deny "$unsigned"$'\n''I1217 01:02:03.000004 5 round_trippers.go:632] "Response" verb="GET" url="hidden" status="[ztd-naming] bad name" milliseconds=4' ;;
           lineother) ! once line || deny "$down; [ztd-naming] bad name" ;;    # a mixed refusal on one line; then the whole refusal
           lineunsigned) ! once line || deny "$down $unsigned" ;;
+          twohooks) ! once line || internal 'failed to call webhook: Post "https://hook.exahttps://hook.example.test:443/v1/admit?timeout=3s": context deadline exceeded' ;;
           linehook) ! once line || internal 'context deadline exceeded; [ztd-naming] bad name' ;;
           network) answered ''; echo 'Unable to connect to the server: dial tcp 192.0.2.7:443: i/o timeout' >&2; exit 1 ;;
           refusedconn) answered ''; echo 'The connection to the server api.zone.example.test:443 was refused - did you specify the right host or port?' >&2; exit 1 ;;
@@ -97,6 +98,7 @@ case "$args" in
           both) deny "$unsigned"$'\n'"$other" ;;
           mixed) deny "$unsigned"$'\n''Get "https://api.zone.example.test:443/x": net/http: request timed out' ;;
           mixeddown) deny "$down"$'\n'"$unsigned" ;;
+          warnedhost) deny "$unsigned"$'\n''Warning: zone.example.test:443/x' ;;
           warned) deny "$unsigned"$'\n''Warning: something else' ;;
           ghost) ! once ghost || created ;;                                     # created, yet not found; then the refusal
           mixedthen) ! once mixed || deny "$unsigned"$'\n''Get "https://api.zone.example.test:443/x": net/http: request timed out' ;;    # then the whole refusal
@@ -120,6 +122,10 @@ case "$args" in
           joinedlost) echo "uid-s $id" > "$STATE/signed"; lost "${reset}I1217 01:02:03.000003 5 round_tri" ;;    # a piece of a record, joined to the end of a lost answer
           joinedhead) echo "uid-s $id" > "$STATE/signed"; lost "${reset}I1217 01:" ;;
           joinedtail) echo "uid-s $id" > "$STATE/signed"; lost "${reset}le.test:443/api/v1/namespaces/x/pods\" status=\"504 Gateway Timeout\"" ;;
+          splitlost) echo "uid-s $id" > "$STATE/signed"; lost $'read tcp 192.0.2.7:50000->192.0.2.8:443\nle.test:443/x: read: connection reset by peer' ;;
+          spliturl) echo "uid-s $id" > "$STATE/signed"; answered ''; echo $'error: error when creating "STDIN": Post "https://api.zone.exam\nple.test:443/x": EOF' >&2; exit 1 ;;
+          twourls) echo "uid-s $id" > "$STATE/signed"; answered ''; echo 'error: error when creating "STDIN": Post "https://api.zone.examhttps://api.zone.example.test:443/x": EOF' >&2; exit 1 ;;
+          twoaddresses) echo "uid-s $id" > "$STATE/signed"; lost 'read tcp 192.0.2.7:5->le.test:443/x"status="504": read: connection reset by peer' ;;
           lostreset) echo "uid-s $id" > "$STATE/signed"; lost "$reset" ;;
           losttimeout) echo "uid-s $id" > "$STATE/signed"; lost 'net/http: request canceled (Client.Timeout exceeded while awaiting headers)' ;;
           lost) if once lost; then echo "uid-s $id" > "$STATE/signed"; lost; fi; exists ;;
@@ -194,7 +200,7 @@ try() {
   case "$2" in 0) grep -q 'VERDICT PASS' <<<"$text" || ok=BAD ;; 3) grep -q 'VERDICT INCONCLUSIVE' <<<"$text" || ok=BAD ;; *) grep -q 'VERDICT FAIL' <<<"$text" || ok=BAD ;; esac
   [ "$2" -eq 0 ] || ! grep -q 'VERDICT PASS' <<<"$text" || ok=BAD
   # Nothing the run writes may hold an address, a host or a local path.
-  ! grep -rqE '192\.0\.2\.|example\.test|/home/|/Users/' "$work/record-$1" || ok=BAD
+  ! grep -rqE '192\.0\.2\.|le\.test|/home/|/Users/' "$work/record-$1" || ok=BAD
   ! grep -rqF -- "$repo" "$work/record-$1" || ok=BAD
   [ "$ok" = ok ] || bad=$((bad + 1))
   printf '%-4s %-12s exit %s, pods left %s\n' "$ok" "$1" "$status" "$left"
@@ -231,7 +237,7 @@ LC_ALL=$utf8 try byteslate 1 0 'an unsigned pod of this run exists' 8; [ -e "$wo
 try head 3 0 'not shown to come from a single create (requests: 1, incomplete log)'
 try tail 3 0 "not shown to come from a single create (requests: 1, with more than the pod's name)"
 for c in taillost joinedlost; do try "$c" 3 0 'not shown to come from a single create (requests: 1, incomplete log'; done
-for c in joinedhead joinedtail; do try "$c" 3 0 'not shown to come from a single create (requests: 1, with an answer that is not a lost one)'; done
+for c in joinedhead joinedtail splitlost spliturl twourls twoaddresses; do try "$c" 3 0 'not shown to come from a single create (requests: 1, with an answer that is not a lost one)'; done
 # The signed pod exists, but the create's answer contradicts it.
 for c in signedexists signeddenied; do try "$c" 3 0 'not shown to come from a single create (requests: 1, with an answer that is not a lost one)'; done
 # Two records joined inside the address, a request to another address, a damaged verb.
@@ -241,10 +247,10 @@ try verb 3 0 '(attempt 1, requests: 1, incomplete log), not sent again'
 try forged 3 0 'incomplete log), not sent again'    # a line like a record, after the refusal
 try statustext 3 0 'with another answer (HTTP 504)), not sent again'    # try checks that its host and address are not recorded
 # A mixed refusal on one line, which begins as a time-out does.
-for c in lineother lineunsigned linehook signedline; do try "$c" 3 0 '(attempt 1, requests: 1), not sent again'; done
+for c in lineother lineunsigned linehook twohooks signedline; do try "$c" 3 0 '(attempt 1, requests: 1), not sent again'; done
 try nolog 3 0 '(attempt 1, requests: 0), not sent again'
 try otherhook 3 0 'not sent again'
-for c in down webhook network refusedconn two both mixed mixeddown warned; do try "$c" 3 0 'no verdict on the unsigned pod, or a mixed answer'; done
+for c in down webhook network refusedconn two both mixed mixeddown warned warnedhost; do try "$c" 3 0 'no verdict on the unsigned pod, or a mixed answer'; done
 try unread 3 0 'LEFT BEHIND, or could not be read'
 # Another's pod under this run's name, after a lost answer, at an interruption or just before the deletion: it stays.
 try foreign 3 1 "is not this run's pod: left alone"
@@ -276,10 +282,10 @@ for c in cluster:'not zone B' quiet:'this kubectl does not show the requests it 
   try "${c%%:*}" 1 0 "${c#*:}"
   [ ! -e "$work/state-${c%%:*}/sent" ] || wrong "${c%%:*}: a create was sent"
 done
-for c in ghost ghostlate mixedthen lostthen existsthen downlost resent resentdown nolog otherhook cut cutretry joined wrongstatus lineother lineunsigned linehook bytes byteslate bytesmixed bytesdown forged statustext spliced address verb; do
+for c in ghost ghostlate mixedthen lostthen existsthen downlost resent resentdown nolog otherhook cut cutretry joined wrongstatus lineother lineunsigned linehook twohooks bytes byteslate bytesmixed bytesdown forged statustext spliced address verb; do
   [ "$(grep -c -- '-unsigned-' "$work/state-$c/sent")" -eq 1 ] || wrong "$c: the unsigned create was sent again"
 done
-for c in signedghost signedmixed signedline cutsigned head tail taillost joinedlost joinedhead joinedtail signedexists signeddenied; do
+for c in signedghost signedmixed signedline cutsigned head tail taillost joinedlost joinedhead joinedtail splitlost spliturl twourls twoaddresses signedexists signeddenied; do
   [ "$(grep -c -- '-signed-' "$work/state-$c/sent")" -eq 1 ] || wrong "$c: the signed create was sent again"
 done
 for c in openssl badkey; do [ ! -e "$work/record-$c/trust.json" ] || wrong "$c: a fingerprint was recorded"; done
