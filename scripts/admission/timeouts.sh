@@ -76,6 +76,8 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 admission_helm_home "$work/helm"
 
+# Manifests are compared without their blank lines, which a chart from another checkout may place elsewhere.
+no_blank_lines() { sed '/^[[:space:]]*$/d'; }
 # differences <file> <file>: the lines that differ; fails when they could not be compared.
 differences() {
   local status=0
@@ -93,8 +95,8 @@ status() {
   number=$(jq -r '.[-1].revision' <<<"$history")
   deployed=$(jq -r '[.[] | select(.status == "deployed") | .revision][-1] // empty' <<<"$history")
   [ -n "$deployed" ] || die "release $1 is $last and has no deployed revision; nothing was changed"
-  if ! { helm get manifest "$1" -n "$admission_ns" --revision "$deployed" > "$work/deployed" &&
-    helm get manifest "$1" -n "$admission_ns" --revision "$number" > "$work/last" &&
+  if ! { helm get manifest "$1" -n "$admission_ns" --revision "$deployed" | no_blank_lines > "$work/deployed" &&
+    helm get manifest "$1" -n "$admission_ns" --revision "$number" | no_blank_lines > "$work/last" &&
     [ -s "$work/deployed" ] && [ -s "$work/last" ] && changes=$(differences "$work/deployed" "$work/last"); }; then
     die "release $1 is $last, and what revision $number changes could not be read; nothing was changed"
   fi
@@ -135,8 +137,8 @@ only_limits() {
     gatekeeper) allowed="^(<   timeoutSeconds: [0-9]+|>   timeoutSeconds: $w)\$" ;;
     admission) allowed="^(<   timeout: [0-9]+|>   timeout: $p|< +- --request-timeout=[0-9]+s|> +- --request-timeout=${v}s)\$" ;;
   esac
-  helm get manifest "$release" -n "$admission_ns" | sed '/^[[:space:]]*$/d' > "$work/installed" || return 1
-  upgrade "$release" --dry-run=server -o json | jq -er .manifest | sed '/^[[:space:]]*$/d' > "$work/next" || return 1
+  helm get manifest "$release" -n "$admission_ns" | no_blank_lines > "$work/installed" || return 1
+  upgrade "$release" --dry-run=server -o json | jq -er .manifest | no_blank_lines > "$work/next" || return 1
   [ -s "$work/installed" ] && [ -s "$work/next" ] || return 1
   changes=$(differences "$work/installed" "$work/next") || return 1
   [ -n "$changes" ] || { echo "      no change to the release's objects"; return; }

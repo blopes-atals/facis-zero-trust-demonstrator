@@ -35,7 +35,8 @@ case "$*" in
   "plugin install"*) ;;
   list*) chart=${CHART:-gatekeeper-3.23.1}; jq -n --arg c "$chart" '[{name: "gatekeeper", chart: $c}]' ;;
   "get manifest "*--revision*) [ "${!#}" = 5 ] || replicas=${PENDING_REPLICAS:-2}    # the pending one may change more
-    read -r w p v < "$STATE.deployed"; [ "${!#}" = 5 ] || read -r w p v < "$STATE"; manifest "$3" "${replicas:-2}" ;;
+    read -r w p v < "$STATE.deployed"; [ "${!#}" = 5 ] || read -r w p v < "$STATE"; manifest "$3" "${replicas:-2}"
+    [ "${!#}" = 5 ] || [ -z "${PENDING_BLANK:-}" ] || printf '\n  \n' ;;
   "get manifest "*) manifest "$3" ;;
   "history "*) jq -n --arg s "$(cat "$STATE.$2")" '[{revision: 4, status: "superseded"}, {revision: 5, status: "deployed"}] + if $s == "deployed" then [] else [{revision: 6, status: $s}] end' ;;
   "upgrade "*)
@@ -97,6 +98,8 @@ for target in "10 8 6" "3 2 1"; do
   ADMISSION=pending-upgrade DEPLOYED="10 2 1" check "a killed upgrade, to $target: the way out is named" "10 8 1" "$target" 1 "" "helm rollback admission 5 "
 done
 PENDING_REPLICAS=1 ADMISSION=pending-upgrade DEPLOYED="10 2 1" check "a killed upgrade that changed more: no rollback is named" "10 8 1" "10 8 6" 1 "" "would undo that too"
+PENDING_BLANK=1 ADMISSION=pending-upgrade DEPLOYED="10 2 1" check "a killed upgrade that also moved blank lines: the way out is named" "10 8 1" "10 8 6" 1 "" "helm rollback admission 5 "
+PENDING_BLANK=1 PENDING_REPLICAS=1 ADMISSION=pending-upgrade DEPLOYED="10 2 1" check "blank lines do not hide another change" "10 8 1" "10 8 6" 1 "" "would undo that too"
 # Refusals.
 DRY_RUN=true check "DRY_RUN is not 1" "3 2 1" "10 8 6" 1 "" "DRY_RUN is 1 or not set"
 check "verifier not shorter than provider" "3 2 1" "10 6 6" 1 "" "must satisfy"
