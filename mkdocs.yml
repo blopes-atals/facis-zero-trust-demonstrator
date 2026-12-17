@@ -62,6 +62,7 @@ nav:
       - "Admission pack: zone A, 21 Nov": evidences/admission/zone-a-2026-11-21.md
       - "Admission pack: IONOS, 21 Nov": evidences/admission/ionos-2026-11-21.md
       - "Signed-image admission, zone B: plan": evidences/admission-proof-zone-b/README.md
+      - "Signed-image admission, zone B: verifier time-outs": evidences/admission-proof-zone-b/verifier-timeouts.md
       - "Attested channel binding: about": evidences/cmc-atls-channel-binding/README.md
       - "Attested channel binding: session-loss findings": evidences/cmc-atls-channel-binding/session-loss/reconnect-findings.md
   - Architecture decisions:

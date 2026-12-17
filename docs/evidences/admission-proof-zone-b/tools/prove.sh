@@ -4,15 +4,16 @@
 #   prove.sh check <kubeconfig> <record dir>   reads only: the state the proof relies on
 #   prove.sh run   <kubeconfig> <record dir>   the same reads, then creates and deletes the proof pods
 #
-# The record directory must not exist. Exit 0: every check passed. Exit 1: a check failed, or a refusal
-# was not for the signature. The record holds selected fields only: no address, no Secret, no token.
+# The record directory must not exist. Exit 0: every check passed (VERDICT PASS). Exit 1: a check failed
+# (VERDICT FAIL). Exit 3: nothing was disproved, but an answer was mixed or missing, or a create or a
+# deletion could not be confirmed (VERDICT INCONCLUSIVE). Only 0 is a proof.
+# The record holds selected fields only: no address, no Secret, no token.
 set -uo pipefail
 umask 077
 NS=ztd-m3-b
 CLUSTER_UID=a39ae8ea-ac02-4aec-9c13-cda127b17e2d   # zone B's kube-system namespace
 TRUST_DOMAIN=zone-b.trust.facis.cloud
 IDENTITY="spiffe://$TRUST_DOMAIN/ns/$NS/sa/default"
-SIGNED=ztd-admission-proof-signed UNSIGNED=ztd-admission-proof-unsigned
 TRIES="${TRIES:-6}" PAUSE="${PAUSE:-5}"
 here=$(cd "$(dirname "$0")" && pwd); repo=$(cd "$here/../../../.." && pwd)
 manifests=$(cd "$here/../manifests" && pwd)
@@ -25,11 +26,17 @@ for tool in kubectl jq openssl git; do command -v "$tool" >/dev/null || { echo "
 [ ! -e "$out" ] || { echo "the record directory exists: give a new one" >&2; exit 2; }
 mkdir -p "$out" || exit 2
 
-failures=0; own_signed=0; own_unsigned=0
+# Every run has its own pod names and writes its id in an annotation: a pod is this run's only when both match.
+run=$(openssl rand -hex 8)
+[[ "$run" =~ ^[0-9a-f]{16}$ ]] || { echo "no random run id" >&2; exit 2; }
+OWNER=facis.ztd/admission-proof-run
+SIGNED=ztd-admission-proof-signed-$run UNSIGNED=ztd-admission-proof-unsigned-$run
+failures=0; doubts=0; asked=""; cleaned=0
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 # Addresses (IPv4, also with - or _, and IPv6), hosts in URLs and network errors, and local paths.
 mask() {
-  sed -E -e "s#${repo}#<repository>#g" -e 's#(/home|/Users)/[^/" ]+#<home>#g' \
+  local own_home=${HOME:-}; own_home=${own_home%/}
+  sed -E -e "s#${repo}#<repository>#g" -e "s#${own_home:-/nonexistent}(/|\$|[ \"'])#<home>\1#g" -e 's#(/home|/Users)/[^/" ]+#<home>#g' \
     -e 's#(https?://|dial tcp )[^/" ]+#\1<host>#g' -e 's/lookup [^ :"]+/lookup <host>/g' \
     -e 's/(connection to the server )[^ ]+/\1<host>/g' -e 's/x509: .*/x509: <certificate error>/' \
     -e 's/([0-9]{1,3}[._-]){3}[0-9]{1,3}/<address>/g' \
@@ -38,6 +45,7 @@ mask() {
 note() { echo "$(now) $(mask <<<"$*")" | tee -a "$out/verdict.txt"; }
 pass() { note "PASS  $*"; }
 fail() { note "FAIL  $*"; failures=$((failures + 1)); }
+doubt() { note "DOUBT $*"; doubts=$((doubts + 1)); }
 expect() { if [ -n "$2" ] && [ "$2" = "$3" ]; then pass "$1: $2"; else fail "$1: expected '$3', read '$2'"; fi; }
 k() { kubectl --request-timeout=30s "$@"; }
 # record <file> <jq filter> <kubectl arguments>: writes the selected fields of a read. An unread, empty
@@ -51,7 +59,11 @@ record() {
     echo null > "$out/$file"; fail "$file: not read"; return 1
   fi
 }
-fingerprint() { openssl pkey -pubin -outform DER 2>/dev/null | openssl dgst -sha256 2>/dev/null | awk '{print $NF}'; }
+fingerprint() { # fails when the key does not decode: the hash of an empty input is never a fingerprint
+  local der
+  der=$(openssl pkey -pubin -outform DER 2>/dev/null | openssl base64 -A 2>/dev/null) && [ -n "$der" ] || return 1
+  openssl base64 -d -A <<<"$der" | openssl dgst -sha256 2>/dev/null | awk '{print $NF}'
+}
 workloads() { # file: every other pod of the namespace, its identity and restarts
   local raw
   raw=$(k -n "$NS" get pods -o json 2>/dev/null) && jq -r --arg a "$SIGNED" --arg b "$UNSIGNED" '.items[]
@@ -59,40 +71,74 @@ workloads() { # file: every other pod of the namespace, its identity and restart
     | [.metadata.name, .metadata.uid, ([.status.containerStatuses[]?, .status.initContainerStatuses[]? | .restartCount] | add // 0)] | @tsv' \
     <<<"$raw" | sort > "$1" && [ -s "$1" ]
 }
-absent() { # pod name: 0 only when the API server answers NotFound
-  local answer
-  if answer=$(k -n "$NS" get pod "$1" -o name 2>&1); then return 1; fi
-  case "$answer" in *NotFound*) return 0 ;; *) return 1 ;; esac
+# look <pod name>: sets found to own (this run's annotation), foreign, absent (the API server answered
+# NotFound) or unread, and uid to the pod's UID.
+look() {
+  local raw; uid=""
+  if raw=$(k -n "$NS" get pod "$1" -o json 2>&1); then
+    uid=$(jq -r '.metadata.uid // empty' <<<"$raw" 2>/dev/null)
+    if [ -z "$uid" ]; then found=unread
+    elif [ "$(jq -r --arg a "$OWNER" '.metadata.annotations[$a] // empty' <<<"$raw" 2>/dev/null)" = "$run" ]; then found=own
+    else found=foreign; fi
+  elif [[ "$raw" == *"(NotFound)"* ]]; then found=absent
+  else found=unread; fi
 }
-# Deletes only the pods this run created, or may have created (a create whose answer was lost).
+# Deletes this run's pods. Every name that was sent is read again: a pod without this run's annotation is
+# left alone, and the deletion names the UID just read, so the API server refuses it for any other pod.
+# A name whose create has no answer yet may still appear: it is read three times before it counts as absent.
 remove() {
-  local p n names=""
+  local p n unread admitted
+  [ "$cleaned" -eq 0 ] || return 0
   trap '' INT TERM HUP
-  [ "$own_signed" -eq 0 ] || names="$SIGNED"
-  [ "$own_unsigned" -eq 0 ] || names="$names $UNSIGNED"
-  own_signed=0; own_unsigned=0
-  for p in $names; do
-    for n in 1 2 3; do
-      k -n "$NS" delete pod "$p" --ignore-not-found --wait=true --timeout=60s --request-timeout=90s >/dev/null 2>&1
-      absent "$p" && break
-      [ "$n" -eq 3 ] || sleep "$PAUSE"
+  cleaned=1
+  [ -z "$asked" ] || note "cleaning up; signals are ignored until it ends (minutes, if the API server does not answer)"
+  for p in $asked; do
+    unread=0; admitted=0
+    for n in 1 2 3 4 5 6 7 8 9 10 11 12; do
+      look "$p"
+      case "$found" in
+        own)
+          [ "$p" != "$UNSIGNED" ] || [ "$admitted" -eq 1 ] || { admitted=1; fail "an unsigned pod of this run exists"; }
+          printf '{"apiVersion":"v1","kind":"DeleteOptions","preconditions":{"uid":"%s"}}' "$uid" \
+            | k delete --raw "/api/v1/namespaces/$NS/pods/$p" -f - >/dev/null 2>&1 ;;
+        absent) [ "$n" -lt 3 ] || break ;;
+        foreign) break ;;
+        *) unread=$((unread + 1)); [ "$unread" -lt 4 ] || break ;;
+      esac
+      [ "$n" -eq 12 ] || sleep "$PAUSE"
     done
-    absent "$p" || note "LEFT BEHIND, or could not be read: kubectl -n $NS delete pod $p"
+    case "$found" in
+      absent) pass "$p gone" ;;
+      foreign) doubt "$p is not this run's pod: left alone" ;;
+      own) doubt "LEFT BEHIND: pod $p, uid $uid, run $run: delete it as README says" ;;
+      *) doubt "LEFT BEHIND, or could not be read: pod $p, run $run: read it and delete it as README says" ;;
+    esac
   done
 }
+verdict() {
+  if [ "$failures" -gt 0 ]; then note "VERDICT FAIL ($failures)"; exit 1; fi
+  if [ "$doubts" -gt 0 ]; then note "VERDICT INCONCLUSIVE ($doubts)"; exit 3; fi
+  note "VERDICT PASS"; exit 0
+}
+# shellcheck disable=SC2317  # called by the trap
+interrupted() { trap '' INT TERM HUP; remove; note "VERDICT FAIL: interrupted"; exit 130; }
 trap remove EXIT
-trap 'note "VERDICT FAIL: interrupted"; exit 130' INT TERM HUP
+trap interrupted INT TERM HUP
 
 # --- The state the proof relies on (reads) ---
 changed=$(git -C "$repo" status --porcelain -- "$here" "$manifests" "$key" 2>/dev/null)
-note "mode $mode, namespace $NS, commit $(git -C "$repo" rev-parse HEAD 2>/dev/null || echo unknown)${changed:+, with uncommitted changes to the script, the manifests or the key}"
+note "mode $mode, run $run, namespace $NS, commit $(git -C "$repo" rev-parse HEAD 2>/dev/null || echo unknown)${changed:+, with uncommitted changes to the script, the manifests or the key}"
 expect "cluster (kube-system UID)" "$(k get ns kube-system -o json 2>/dev/null | jq -r '.metadata.uid')" "$CLUSTER_UID"
 [ "$failures" -eq 0 ] || { note "VERDICT FAIL: not zone B, or not reachable; nothing else was read"; exit 1; }
 expect "trust domain of the mesh" "$(k -n istio-system get configmap istio -o json 2>/dev/null | jq -r '.data.mesh' | awk '$1 == "trustDomain:" {print $2}' | tr -d '"')" "$TRUST_DOMAIN"
 record namespace.json '{name: .metadata.name, uid: .metadata.uid, labels: .metadata.labels}' get ns "$NS"
 expect "$NS labelled for admission" "$(jq -r '.labels["facis.ztd/admission-proof"]? // "none"' "$out/namespace.json")" true
 expect "$NS injects the sidecar" "$(jq -r '.labels["istio-injection"]? // "none"' "$out/namespace.json")" enabled
-for p in "$SIGNED" "$UNSIGNED"; do if absent "$p"; then pass "$p does not exist"; else fail "$p exists, or could not be read"; fi; done
+if others=$(k -n "$NS" get pods -o json 2>/dev/null | jq -r '[.items[].metadata.name | select(startswith("ztd-admission-proof-"))] | join(" ")'); then
+  if [ -z "$others" ]; then pass "no pod of another proof run"; else fail "pods of another proof run exist: $others"; fi
+else
+  fail "the namespace's pods could not be read"
+fi
 
 record webhook.json '[.webhooks[] | select(.name == "validation.gatekeeper.sh")
   | {name, failurePolicy, timeoutSeconds, namespaceSelector, rules}]' \
@@ -103,15 +149,20 @@ record constraints.json '[.items[] | {kind, name: .metadata.name, uid: .metadata
   auditTimestamp: .status.auditTimestamp, totalViolations: .status.totalViolations}]' get constraints
 expect "constraints that deny" "$(jq -r '[.[]? | select(.enforcementAction == "deny") | .name] | sort | join(" ")' "$out/constraints.json")" \
   "ztd-allowed-repositories ztd-image-digest ztd-naming ztd-verified-images"
+note "      last audit of ztd-verified-images: $(jq -r '.[]? | select(.name == "ztd-verified-images") | "\(.totalViolations) violations at \(.auditTimestamp)"' "$out/constraints.json") (recorded, not judged: see verifier-timeouts.md)"
 record policy-source.json '[.items[] | select(.metadata.name | test("admission")) | {name: .metadata.name,
   targetRevision: .spec.source.targetRevision, revision: .status.sync.revision, sync: .status.sync.status, health: .status.health.status}]' \
   -n argocd get applications.argoproj.io
 expect "policy applications Synced and Healthy" "$(jq -r '[.[]? | select(.sync == "Synced" and .health == "Healthy") | .name] | sort | join(" ")' "$out/policy-source.json")" \
   "admission-constraints admission-exemptions admission-templates ztd-admission"
-record admission-images.json '[.items[] | {name: .metadata.name, ready: (.status.readyReplicas // 0), images: [.spec.template.spec.containers[].image]}]' \
+record admission-images.json '[.items[] | {name: .metadata.name, desired: .spec.replicas, ready: (.status.readyReplicas // 0), images: [.spec.template.spec.containers[].image]}]' \
   -n gatekeeper-system get deploy
-expect "admission components ready, every image by digest" "$(jq -r '[.[]? | select(.ready > 0 and (.images | length > 0 and all(test("@sha256:[0-9a-f]{64}$")))) | .name] | sort | join(" ")' "$out/admission-images.json")" \
+expect "admission components ready, every image by digest" "$(jq -r '[.[]? | select(.desired > 0 and .ready == .desired and (.images | length > 0 and all(test("@sha256:[0-9a-f]{64}$")))) | .name] | sort | join(" ")' "$out/admission-images.json")" \
   "gatekeeper-audit gatekeeper-controller-manager ztd-admission-provider"
+expect "verification provider, replicas desired/ready" "$(jq -r '.[]? | select(.name == "ztd-admission-provider") | "\(.desired)/\(.ready)"' "$out/admission-images.json")" 2/2
+record provider-endpoints.json '[.items[].endpoints[]? | {pod: .targetRef.name, ready: (.conditions.ready == true)}] | unique' \
+  -n gatekeeper-system get endpointslices.discovery.k8s.io -l kubernetes.io/service-name=ztd-admission-provider
+expect "ready endpoints of the provider's Service" "$(jq -r '[.[]? | select(.ready and .pod != null) | .pod] | unique | length' "$out/provider-endpoints.json")" 2
 record sidecar.json '[.items[].spec | (.initContainers[]?, .containers[]) | select(.name == "istio-proxy") | .image] | unique' -n "$NS" get pods
 sidecar=$(jq -r 'if length == 1 then .[0] else "several" end' "$out/sidecar.json" 2>/dev/null)
 if [[ "$sidecar" =~ @sha256:[0-9a-f]{64}$ ]]; then pass "one sidecar image in $NS: $sidecar"; else fail "sidecar images in $NS: expected one, by digest"; fi
@@ -120,8 +171,12 @@ if [[ "$sidecar" =~ @sha256:[0-9a-f]{64}$ ]]; then pass "one sidecar image in $N
 trust=$(k -n gatekeeper-system get configmap ztd-admission-provider-trust -o json 2>/dev/null | jq -r '.data["policy.json"]')
 live=$(jq -r '.publicKeys | if type == "array" then join("\n") else . end' <<<"$trust" 2>/dev/null)
 expect "keys the provider trusts" "$(grep -c 'BEGIN PUBLIC KEY' <<<"$live")" 1
-live_fp=$(fingerprint <<<"$live"); repo_fp=$(fingerprint < "$key")
-if [[ "$live_fp" =~ ^[0-9a-f]{64}$ ]]; then expect "trusted key fingerprint equals the interim key's" "$live_fp" "$repo_fp"; else fail "the trusted key's fingerprint could not be computed"; fi
+if ! live_fp=$(fingerprint <<<"$live") || ! repo_fp=$(fingerprint < "$key") \
+  || ! [[ "$live_fp" =~ ^[0-9a-f]{64}$ && "$repo_fp" =~ ^[0-9a-f]{64}$ ]]; then
+  fail "a public key could not be decoded: no fingerprint was recorded"
+  note "VERDICT FAIL: the trusted key is unknown, no pod was created"; exit 1
+fi
+expect "trusted key fingerprint equals the interim key's" "$live_fp" "$repo_fp"
 if fields=$(jq --arg live "$live_fp" --arg repo "$repo_fp" '{key: "interim key (docs/contracts/keys/interim-cosign.pub), not the client trust chain",
     fingerprint: "SHA-256 of the public key in DER form", liveFingerprint: $live, repositoryFingerprint: $repo,
     trustedRepositories: .repositories, allowedDigests: (.allowedDigests // [])}' <<<"$trust" 2>/dev/null) && [ -n "$fields" ]; then
@@ -132,10 +187,11 @@ else
 fi
 
 # The two pods may differ only in their name and in the repository of the image.
-strip() { sed -e "s/$SIGNED/NAME/; s/$UNSIGNED/NAME/" -e 's#/fixtures/app@#/fixtures/X@#; s#/fixtures/unsigned@#/fixtures/X@#' "$1"; }
+strip() { sed -e 's/ztd-admission-proof-signed-RUN/NAME/; s/ztd-admission-proof-unsigned-RUN/NAME/' -e 's#/fixtures/app@#/fixtures/X@#; s#/fixtures/unsigned@#/fixtures/X@#' "$1"; }
 image() { awk '$1 == "image:" {print $2}' "$1"; }
 unsigned_image=$(image "$manifests/pod-unsigned.yaml")
 if [ "$(strip "$manifests/pod-signed.yaml")" = "$(strip "$manifests/pod-unsigned.yaml")" ] \
+  && grep -qx "    $OWNER: \"RUN\"" "$manifests/pod-signed.yaml" \
   && [[ "$unsigned_image" =~ /fixtures/unsigned@sha256:[0-9a-f]{64}$ ]]; then
   pass "the manifests differ only in name and image repository"
 else
@@ -150,33 +206,45 @@ fi
 [ "$failures" -eq 0 ] || { note "VERDICT FAIL: the state is not the expected one, no pod was created"; exit 1; }
 
 # --- The proof (writes) ---
-# attempt signed|unsigned: creates the pod. A time-out or an unreachable verifier proves nothing: the
-# request is sent again, up to TRIES times. Sets status and answer. The pod counts as this run's own,
-# deleted at the end, when it was created or when the answer was lost and it may have been.
+# The one answer that proves the refusal, whole: one denial, of one rule, with one code, for this image.
+REFUSED='Error from server (Forbidden): error when creating "STDIN": admission webhook "validation.gatekeeper.sh" denied the request: '
+REFUSED+="[ztd-verified-images] ADM-UNSIGNED: no valid signature by a trusted key for $unsigned_image"
+# attempt signed|unsigned <pod name>: sends the create and sets result to
+#   created    the pod is in the API server with this run's annotation, whatever the answer was
+#   refused    no pod, and the whole answer is the expected refusal
+#   other      no pod, and the API server refused it for something else
+#   unknown    a mixed answer, no verdict, or a create that could not be confirmed
+# A time-out or an unreachable verifier proves nothing: the request is sent again, up to TRIES times.
 attempt() {
-  local n=1 lost=0
+  local n=1 answer status
+  asked="$asked $2"
   while :; do
-    eval "own_$1=1"   # until the answer says otherwise: an interrupted create is cleaned up
-    answer=$(k create -f - < "$manifests/pod-$1.yaml" 2>&1); status=$?; answer=$(mask <<<"$answer")
-    printf '%s attempt %s exit %s\n%s\n' "$(now)" "$n" "$status" "$answer" >> "$out/$1-create.txt"
-    [ "$status" -ne 0 ] || return
-    if [ "$lost" -eq 1 ] && grep -q AlreadyExists <<<"$answer"; then
-      status=0; note "      $1: created by an attempt whose answer was lost"; return
-    fi
-    case "$answer" in
-      *'denied the request'*|*'failed calling webhook'*|*AlreadyExists*) ;;   # the API server answered: not stored
-      *) lost=1 ;;
+    answer=$(sed "s/RUN/$run/" "$manifests/pod-$1.yaml" | k create -o name -f - 2>&1); status=$?
+    printf '%s attempt %s exit %s\n%s\n' "$(now)" "$n" "$status" "$(mask <<<"$answer")" >> "$out/$1-create.txt"
+    look "$2"
+    case "$found" in
+      own) [ "$status" -eq 0 ] || note "      $1: the create's answer was lost; the pod has this run's annotation"
+        result=created; return ;;
+      foreign) note "      $1: a pod with this name exists and is not this run's"; result=unknown; return ;;
+      unread) note "      $1: whether the pod exists could not be read"; result=unknown ;;
+      absent)
+        if [ "$status" -eq 0 ]; then result=unknown
+        elif [ "$answer" = "$REFUSED" ]; then result=refused; return
+        elif grep -qE 'ADM-PROVIDER-DOWN|InternalError|failed calling webhook|context deadline exceeded|[Tt]imeout|timed out|connection re|was refused|EOF' <<<"$answer"; then result=unknown
+        elif grep -qF 'ADM-UNSIGNED' <<<"$answer" && grep -qF "$unsigned_image" <<<"$answer"; then result=unknown; return
+        elif grep -qE '^Error from server \((Forbidden|Invalid|BadRequest)\)' <<<"$answer"; then result=other; return
+        else result=unknown; fi ;;
     esac
-    [ "$lost" -eq 1 ] || eval "own_$1=0"
-    grep -qE 'ADM-PROVIDER-DOWN|failed calling webhook|context deadline exceeded|[Tt]imeout|timed out|connection re|EOF' <<<"$answer" || return
     [ "$n" -lt "$TRIES" ] || return
     note "      $1: no verdict (attempt $n), sent again"; n=$((n + 1)); sleep "$PAUSE"
   done
 }
 
-attempt signed
-if [ "$status" -ne 0 ]; then
-  fail "signed pod refused, or no verdict: see signed-create.txt"
+attempt signed "$SIGNED"
+if [ "$result" = unknown ]; then
+  doubt "no verdict on the signed pod: see signed-create.txt"
+elif [ "$result" != created ]; then
+  fail "signed pod refused: see signed-create.txt"
 else
   if k -n "$NS" wait --for=condition=Ready "pod/$SIGNED" --timeout=180s --request-timeout=200s >/dev/null 2>&1; then
     pass "signed pod admitted and Ready"
@@ -207,25 +275,19 @@ else
   fi
 fi
 
-attempt unsigned
-# One denial, of one rule, with one code, for the unsigned fixture and no other image.
-if [ "$status" -eq 0 ]; then
-  fail "unsigned pod admitted"
-elif grep -q 'admission webhook "validation.gatekeeper.sh" denied the request' <<<"$answer" \
-  && grep -F "$unsigned_image" <<<"$answer" | grep -qE '\[ztd-verified-images\] ADM-UNSIGNED: ' \
-  && [ "$(grep -oE '\[ztd-[a-z-]+\]' <<<"$answer" | sort -u)" = "[ztd-verified-images]" ] \
-  && [ "$(grep -oE 'ADM-[A-Z-]+' <<<"$answer" | sort -u)" = "ADM-UNSIGNED" ] \
-  && [ "$(grep -oE '[a-z0-9./_-]+@sha256:[0-9a-f]{64}' <<<"$answer" | sort -u)" = "$unsigned_image" ]; then
-  pass "unsigned pod refused only because $unsigned_image has no valid signature (ztd-verified-images, ADM-UNSIGNED)"
-else
-  fail "unsigned pod refused for another reason, or without a verdict: see unsigned-create.txt"
-fi
-if absent "$UNSIGNED"; then pass "no unsigned pod was created (NotFound)"; else fail "an unsigned pod exists, or could not be read"; fi
+attempt unsigned "$UNSIGNED"
+case "$result" in
+  created) fail "unsigned pod admitted" ;;
+  other) fail "unsigned pod refused for another reason: see unsigned-create.txt" ;;
+  unknown) doubt "no verdict on the unsigned pod, or a mixed answer: see unsigned-create.txt" ;;
+  refused)
+    pass "unsigned pod refused only because $unsigned_image has no valid signature (ztd-verified-images, ADM-UNSIGNED)"
+    pass "no unsigned pod was created (NotFound)" ;;
+esac
 
 # --- Clean-up ---
 remove
-trap 'note "VERDICT FAIL: interrupted"; exit 130' INT TERM HUP
-for p in "$SIGNED" "$UNSIGNED"; do if absent "$p"; then pass "$p gone"; else fail "$p still there, or could not be read"; fi; done
+trap interrupted INT TERM HUP
 if ! workloads "$out/workloads-after.tsv"; then
   fail "the namespace's other pods could not be listed after the proof"
 elif cmp -s "$out/workloads-before.tsv" "$out/workloads-after.tsv"; then
@@ -233,5 +295,4 @@ elif cmp -s "$out/workloads-before.tsv" "$out/workloads-after.tsv"; then
 else
   fail "the namespace's other pods changed: compare workloads-before.tsv and workloads-after.tsv"
 fi
-if [ "$failures" -eq 0 ]; then note "VERDICT PASS"; else note "VERDICT FAIL ($failures)"; fi
-[ "$failures" -eq 0 ]
+verdict

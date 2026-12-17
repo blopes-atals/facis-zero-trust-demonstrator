@@ -1,7 +1,7 @@
 apiVersion: v1
 kind: Pod
 metadata:
-  name: ztd-admission-proof-unsigned
+  name: ztd-admission-proof-unsigned-RUN
   namespace: ztd-m3-b
   labels:
     app.kubernetes.io/name: ztd-admission-proof
@@ -9,6 +9,7 @@ metadata:
     spiffe.io/spire-managed-identity: "true"
   annotations:
     sidecar.istio.io/nativeSidecar: "true"
+    facis.ztd/admission-proof-run: "RUN"
 spec:
   automountServiceAccountToken: false
   enableServiceLinks: false

@@ -2,7 +2,7 @@
 
 **Status: prepared, not run.** No proof pod has been created in the zone. This page holds the plan, the
 two manifests, the script that runs them and the state read on 17 December 2026 (UTC)
-(`check-2026-12-17/`, reads only). The result is added here after the run.
+(`check-2026-12-17-b/`, reads only). The result is added here after the run.
 
 ## What the proof shows, and what it does not
 
@@ -35,7 +35,9 @@ Recorded gaps, accepted for the demonstration:
 ## The two pods
 
 `manifests/pod-signed.yaml` and `manifests/pod-unsigned.yaml` differ only in the pod's name and in the
-image's repository (`fixtures/app`, `fixtures/unsigned`). Both repositories hold the same image, digest
+image's repository (`fixtures/app`, `fixtures/unsigned`). `RUN` in the name and in the annotation
+`facis.ztd/admission-proof-run` is replaced by the run's own id, 16 random hex digits; as committed, the API
+server rejects the files. Both repositories hold the same image, digest
 `sha256:3e9b4b680bfc9fb5269227cffbd6d42be39fbf7c0b908123913864aa4447e764`; only the first is signed. Read
 from the registry on 17 December 2026: `fixtures/app` has the signature and attestation tags of that
 digest (`.sig`, `.att`), `fixtures/unsigned` has neither.
@@ -65,22 +67,49 @@ differs.
 
 | Write of `run`, all in `ztd-m3-b` | Undone by |
 |---|---|
-| Create pod `ztd-admission-proof-signed` | Deleted by the script, also when it fails or is interrupted; if the deletion fails, the script prints the command below |
-| Send the create request of `ztd-admission-proof-unsigned` (expected: refused, nothing stored) | Deleted by the script if it was admitted |
+| Create pod `ztd-admission-proof-signed-<run>` | Deleted by the script, also when it fails or is interrupted |
+| Send the create request of `ztd-admission-proof-unsigned-<run>` (expected: refused, nothing stored) | Deleted by the script if it was admitted |
 | `exec` in the signed pod's sidecar, to read its certificate's identity and dates | Nothing to undo |
 
-No workload, label, policy or release is changed. If the machine stops during the run:
+No workload, label, policy or release is changed. A pod is the run's own only when its annotation holds the
+run's id. The script reads that before it deletes, and the deletion names the pod's UID, so the API server
+refuses it for any other pod. During the clean-up it ignores signals; if the API server does not answer,
+this can take several minutes.
+
+| Verdict | Exit | Meaning |
+|---|---|---|
+| `PASS` | 0 | Every check passed: the proof |
+| `FAIL` | 1 | A check failed: for example the unsigned pod was admitted, or refused for another reason |
+| `INCONCLUSIVE` | 3 | No verdict: time-outs only, a mixed answer, a create that could not be confirmed, or a pod left behind |
+| `FAIL: interrupted` | 130 | Stopped by a signal, after the clean-up |
+
+### Clean-up by hand
+
+Only when the record says `LEFT BEHIND`, or the machine stopped during the run. `verdict.txt` gives the run id
+in its first line.
 
 ```bash
-kubectl -n ztd-m3-b delete pod ztd-admission-proof-signed ztd-admission-proof-unsigned --ignore-not-found
+run=<run id>; pod=ztd-admission-proof-signed-$run    # then the same with "unsigned"
+kubectl -n ztd-m3-b get pod "$pod" -o json | jq -r '.metadata | [.uid, .annotations["facis.ztd/admission-proof-run"]] | @tsv'
 ```
+
+Go on only if the second value is the run id. The deletion carries the UID just read:
+
+```bash
+uid=<first value>
+printf '{"apiVersion":"v1","kind":"DeleteOptions","preconditions":{"uid":"%s"}}' "$uid" \
+  | kubectl delete --raw "/api/v1/namespaces/ztd-m3-b/pods/$pod" -f -
+```
+
+A `Conflict` answer means that the pod is another one: leave it.
 
 Do not run it while other work changes zone B: the script compares the namespace's other pods before and
 after, and a restart caused elsewhere fails the proof.
 
 A request that ends in `ADM-PROVIDER-DOWN`, a webhook failure or a time-out is sent again, up to six
-times. If no verdict comes, the proof fails. The refusal counts only when it comes from
-`ztd-verified-images` alone, with `ADM-UNSIGNED` alone, and names the unsigned image and no other.
+times. The refusal counts only when the last answer is, whole, the expected one: Gatekeeper's denial by
+`ztd-verified-images`, with `ADM-UNSIGNED`, for the unsigned image, and nothing else; and when the API server
+then answers `NotFound` for the pod. One more line in the answer makes the run inconclusive.
 
 ## Record
 
@@ -91,7 +120,8 @@ times. If no verdict comes, the proof fails. The refusal counts only when it com
 | `trust.json` | SHA-256 fingerprint of the key the provider trusts and of the committed interim key; trusted repositories; images admitted without a signature (must be none) |
 | `constraints.json`, `webhook.json` | The policy in force: rules, scope, enforcement, failure policy |
 | `policy-source.json` | The Git revision the policy is synced from |
-| `admission-images.json` | Digests of Gatekeeper and of the verification provider |
+| `admission-images.json` | Digests and replicas of Gatekeeper and of the verification provider (two wanted, both ready) |
+| `provider-endpoints.json` | The endpoints of the provider's Service (two, both ready) |
 | `sidecar.json` | The sidecar image the namespace's pods run |
 | `signed-pod.json` | Namespace, phase, declared and running digest of every container, sidecar state |
 | `signed-pod-identity.json` | The mesh identity in the sidecar's certificate |
@@ -103,7 +133,8 @@ names and local paths are masked; no Secret and no token is read. Review the rec
 
 ## State read on 17 December 2026 (UTC)
 
-Every read check passed (`check-2026-12-17/verdict.txt`).
+Every read check passed (`check-2026-12-17-b/verdict.txt`). `check-2026-12-17/` is an earlier read of the same
+day, made with the previous version of the script.
 
 | Item | Value |
 |---|---|
@@ -113,12 +144,9 @@ Every read check passed (`check-2026-12-17/verdict.txt`).
 | Sidecar injected in `ztd-m3-b` | `proxy-runtime@sha256:7686c8cb78cf18fb0ddaacd5525aaa8bfda60db78dc42b34c59cdec31d2a2910` |
 | Verification provider | `admission-provider@sha256:fd7227229be96e2c5fb5c43bfa46b70b9974821af1f12d40c316938c864c176d` |
 
-The audit count of `ztd-verified-images` is not stable. The committed record shows 0 violations (audit of
-00:29:23), but the audit of 00:20:23, read by an earlier `check`, showed 21. Of the 33 audits logged between
-00:00 and 00:32, 12 reported violations, 197 in all, and every one was `ADM-PROVIDER-DOWN: verification did
-not finish within 1s`: time-outs of the verifier, not unsigned images. Why it is slow was not established.
-`check` records the count and does not judge it. During the proof a create can meet the same time-out; the
-script then repeats it, and a time-out never counts as the refusal.
+The audit count of `ztd-verified-images` is not stable: 0 in the earlier record, 21 at 00:20 and at 01:45.
+These are time-outs of the verifier, not unsigned images. They also refuse real admissions. Cause, figures and
+consequences: [verifier-timeouts.md](verifier-timeouts.md). `check` records the count and does not judge it.
 
 Where the live zone differs from this repository:
 
@@ -131,9 +159,13 @@ Where the live zone differs from this repository:
 
 ## What is tested, and what is not yet
 
-`tools/prove_test.sh` runs the script against a simulated `kubectl`, with no cluster: 30 cases. Three may
-pass (normal; a time-out followed by the refusal; a create whose answer was lost). The others must not,
-among them an admitted unsigned pod, time-outs only, a refusal by another rule or for another image, a
-failed or empty read, the wrong cluster or trust domain, and an interruption.
+`tools/prove_test.sh` runs the script against a simulated `kubectl`, with no cluster: 45 cases. Four may pass:
+normal; a time-out followed by the refusal; a create whose answer was lost; a deletion that worked at the
+second try. Among the others: an admitted unsigned pod; time-outs only; the refusal followed by a time-out or
+any other line; another's pod that takes the name after a lost answer, at an interruption or just before the
+deletion (it stays); one replica, one ready replica or one ready endpoint; a key that does not decode.
+
+The deletion by UID was also tried on a real API server (kind, Kubernetes 1.35.8): with another UID it answers
+`Conflict` and the pod stays.
 
 The injected pod's start and the reading of its certificate are exercised for the first time in the zone.

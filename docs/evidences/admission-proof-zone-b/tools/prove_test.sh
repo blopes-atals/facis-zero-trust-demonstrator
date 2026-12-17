@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests prove.sh against a simulated kubectl: no cluster is contacted and no request is forwarded.
-# Each case changes one answer; only "normal", "cold" and "lost" may end in VERDICT PASS.
+# Each case changes one answer; only "normal", "cold", "lost" and "delonce" may end in VERDICT PASS.
 #
 #   prove_test.sh [work directory]    default: a new temporary directory, kept for reading
 set -uo pipefail
@@ -15,61 +15,84 @@ export R D F
 
 cat > "$work/bin/openssl" <<'STUB'
 #!/usr/bin/env bash
-[ "$CASE" != openssl ] || exit 1
+[ "$CASE" != openssl ] || [ "$1" != pkey ] || exit 1
 exec "$REAL_OPENSSL" "$@"
 STUB
+# A stored pod is the file $STATE/signed or $STATE/unsigned: its UID, then the run id of its annotation.
 cat > "$work/bin/kubectl" <<'STUB'
 #!/usr/bin/env bash
-args="$*"; S=ztd-admission-proof-signed U=ztd-admission-proof-unsigned
-has() { [ -e "$STATE/$1" ]; }
+args="$*"
 nf() { echo 'Error from server (NotFound): pods not found' >&2; exit 1; }
 denied='Error from server (Forbidden): error when creating "STDIN": admission webhook "validation.gatekeeper.sh" denied the request: '
 deny() { printf '%s%s\n' "$denied" "$1" >&2; exit 1; }
+exists() { echo 'Error from server (AlreadyExists): error when creating "STDIN": pods already exists' >&2; exit 1; }
+lost() { echo 'Get "https://api.zone.example.test:443/x": net/http: request timed out' >&2; exit 1; }
 unsigned="[ztd-verified-images] ADM-UNSIGNED: no valid signature by a trusted key for $R/fixtures/unsigned@$F"
+other="[ztd-verified-images] ADM-UNSIGNED: no valid signature by a trusted key for $R/proxy-runtime@sha256:$D"
 down='[ztd-verified-images] ADM-PROVIDER-DOWN: verification did not finish within 1s'
-once() { has "once-$1" && return 1; : > "$STATE/once-$1"; }
-pods() { printf '{"items":[{"metadata":{"name":"ztd-guard-1","uid":"u1"},"spec":{"initContainers":[{"name":"istio-proxy","image":"%s/proxy-runtime@sha256:%s"}],"containers":[{"name":"g","image":"x"}]},"status":{"containerStatuses":[{"restartCount":%s}]}}]}\n' "$R" "$D" "$1"; }
+once() { [ -e "$STATE/once-$1" ] && return 1; : > "$STATE/once-$1"; }
+interrupt() { # TERM to prove.sh itself, above the subshell that runs this command
+  local p=$PPID up
+  while up=$(ps -o ppid= -p "$p" | tr -d ' ') && ps -o args= -p "$up" | grep -q '/prove\.sh run'; do p=$up; done
+  kill -TERM "$p"
+}
+pods() { printf '{"items":[{"metadata":{"name":"ztd-guard-1","uid":"u1"},"spec":{"initContainers":[{"name":"istio-proxy","image":"%s/proxy-runtime@sha256:%s"}],"containers":[{"name":"g","image":"x"}]},"status":{"containerStatuses":[{"restartCount":%s}]}}%s]}\n' "$R" "$D" "$1" "${2:-}"; }
+kind=""; case "$args" in *ztd-admission-proof-signed-*) kind=signed ;; *ztd-admission-proof-unsigned-*) kind=unsigned ;; esac
 case "$args" in
-  *" create -f -"*)
-    body=$(cat)
-    case "$body" in
-      *"name: $U"*)
-        echo asked >> "$STATE/unsigned-asked"
+  *" create -o name -f -"*)
+    body=$(cat); id=$(awk '$1 == "facis.ztd/admission-proof-run:" {gsub("\"", "", $2); print $2}' <<<"$body")
+    name=$(awk '$1 == "name:" {print $2; exit}' <<<"$body"); echo "$name $id" >> "$STATE/sent"
+    case "$name" in
+      "ztd-admission-proof-unsigned-$id")
         case "$CASE" in
-          admitted) : > "$STATE/unsigned"; echo created; exit 0 ;;
+          admitted) echo "uid-u $id" > "$STATE/unsigned"; echo created; exit 0 ;;
           down) deny "$down" ;;
-          webhook) echo 'Error from server (InternalError): Internal error occurred: failed calling webhook "validation.gatekeeper.sh": context deadline exceeded' >&2; exit 1 ;;
+          webhook) echo 'Error from server (InternalError): error when creating "STDIN": Internal error occurred: failed calling webhook "validation.gatekeeper.sh": context deadline exceeded' >&2; exit 1 ;;
           network) echo 'Unable to connect to the server: dial tcp 192.0.2.7:443: i/o timeout' >&2; exit 1 ;;
-          late) if once late; then : > "$STATE/unsigned"; echo 'Get "https://api.zone.example.test:443/x": net/http: request timed out' >&2; exit 1; fi
-            echo 'Error from server (AlreadyExists): pods already exists' >&2; exit 1 ;;
-          stored) if once stored; then : > "$STATE/unsigned"; echo 'Get "https://api.zone.example.test:443/x": net/http: request timed out' >&2; exit 1; fi ;;
+          refusedconn) echo 'The connection to the server api.zone.example.test:443 was refused - did you specify the right host or port?' >&2; exit 1 ;;
+          late) if once late; then echo "uid-u $id" > "$STATE/unsigned"; lost; fi; exists ;;
+          lateforeign) if once late; then echo "uid-f other" > "$STATE/unsigned"; lost; fi; exists ;;
           mesh) echo 'Error from server (Forbidden): pods is forbidden: ValidatingAdmissionPolicy proxy-takes-spire-socket denied request: capture rule' >&2; exit 1 ;;
           two) deny "$unsigned"$'\n''[ztd-naming] bad name' ;;
-          otherimage) deny "[ztd-verified-images] ADM-UNSIGNED: no valid signature by a trusted key for $R/proxy-runtime@sha256:$D" ;;
-          both) deny "$unsigned"$'\n'"[ztd-verified-images] ADM-UNSIGNED: no valid signature by a trusted key for $R/proxy-runtime@sha256:$D" ;;
+          otherimage) deny "$other" ;;
+          both) deny "$unsigned"$'\n'"$other" ;;
+          mixed) deny "$unsigned"$'\n''Get "https://api.zone.example.test:443/x": net/http: request timed out' ;;
+          mixeddown) deny "$down"$'\n'"$unsigned" ;;
+          warned) deny "$unsigned"$'\n''Warning: something else' ;;
           cold) once cold && deny "$down" ;;
         esac
         deny "$unsigned" ;;
-      *"name: $S"*)
+      "ztd-admission-proof-signed-$id")
         case "$CASE" in
           refused) deny "[ztd-verified-images] ADM-UNSIGNED: no valid signature by a trusted key for $R/fixtures/app@$F" ;;
-          foreign) : > "$STATE/signed"; echo 'Error from server (AlreadyExists): pods already exists' >&2; exit 1 ;;
-          lost) if once lost; then : > "$STATE/signed"; echo 'Get "https://api.zone.example.test:443/x": context deadline exceeded' >&2; exit 1; fi
-            echo 'Error from server (AlreadyExists): pods already exists' >&2; exit 1 ;;
+          lost) if once lost; then echo "uid-s $id" > "$STATE/signed"; lost; fi; exists ;;
+          foreign) if once lost; then echo "uid-f other" > "$STATE/signed"; lost; fi; exists ;;       # the answer is lost, then another's pod has the name
+          foreignint) echo "uid-f other" > "$STATE/signed"; interrupt; lost ;;
+          lostint) echo "uid-s $id" > "$STATE/signed"; interrupt; lost ;;
         esac
-        : > "$STATE/signed"; echo created; exit 0 ;;
+        echo "uid-s $id" > "$STATE/signed"; echo created; exit 0 ;;
     esac ;;
-  *" delete pod "*) echo "$args" >> "$STATE/deleted"; [ "$CASE" != nodelete ] || exit 1
-    case "$args" in *"$U"*) [ ! -e "$STATE/unsigned" ] || mv "$STATE/unsigned" "$STATE/gone-u" ;; *) [ ! -e "$STATE/signed" ] || mv "$STATE/signed" "$STATE/gone-s" ;; esac; exit 0 ;;
-  *" wait "*) [ "$CASE" != interrupted ] || { kill -TERM "$PPID"; sleep 1; }
+  *" delete --raw "*) body=$(cat); echo "$args $body" >> "$STATE/deleted"; [ "$CASE" != nodelete ] || exit 1
+    [ "$CASE" != delonce ] || ! once del || exit 1
+    [ "$CASE" != swap ] || ! once swap || echo "uid-f other" > "$STATE/$kind"    # replaced after it was read
+    [ -e "$STATE/$kind" ] || nf
+    read -r uid _ < "$STATE/$kind"
+    [ "$(jq -r '.preconditions.uid' <<<"$body")" = "$uid" ] || { echo 'Error from server (Conflict): the UID in the precondition does not match' >&2; exit 1; }
+    mv "$STATE/$kind" "$STATE/gone-$kind"; exit 0 ;;
+  *" wait "*) [ "$CASE" != interrupted ] || { interrupt; sleep 1; }
     [ "$CASE" != notready ]; exit ;;
   *" exec "*) sa=default; [ "$CASE" != identity ] || sa=other
     printf '{"certificates":[{"cert_chain":[{"subject_alt_names":[{"uri":"spiffe://zone-b.trust.facis.cloud/ns/ztd-m3-b/sa/%s"}],"valid_from":"a","expiration_time":"b"}]}]}\n' "$sa"; exit 0 ;;
-  *"get pod $S -o json"*) run=$F; [ "$CASE" != digest ] || run=sha256:$D
+  *"get pod ztd-admission-proof-"*" -o json"*)
+    [ "$CASE" != unread ] || [ "$kind" != unsigned ] || { echo 'Unable to connect to the server: EOF' >&2; exit 1; }
+    if [ "$CASE" = appears ] && [ "$kind" = unsigned ]; then    # stored only after the refusal was checked
+      echo x >> "$STATE/looks"; [ "$(wc -l < "$STATE/looks")" -ne 3 ] || tail -1 "$STATE/sent" | sed 's/^[^ ]*/uid-u/' > "$STATE/unsigned"
+    fi
+    [ -e "$STATE/$kind" ] || nf
+    read -r uid id < "$STATE/$kind"
+    run=$F; [ "$CASE" != digest ] || run=sha256:$D
     side=$D; [ "$CASE" != sidecar ] || side=$(printf 'b%.0s' $(seq 64))
-    printf '{"metadata":{"name":"s"},"spec":{"initContainers":[{"name":"istio-proxy","image":"%s/proxy-runtime@sha256:%s"}],"containers":[{"name":"app","image":"%s/fixtures/app@%s"}]},"status":{"phase":"Running","initContainerStatuses":[{"name":"istio-proxy","imageID":"p@sha256:%s","ready":true,"started":true,"state":{"running":{}}}],"containerStatuses":[{"name":"app","imageID":"a@%s","ready":true,"started":true,"state":{"running":{}}}]}}\n' "$R" "$side" "$R" "$F" "$side" "$run"; exit 0 ;;
-  *"get pod $S "*) has signed || nf; echo pod; exit 0 ;;
-  *"get pod $U "*) has unsigned || nf; echo pod; exit 0 ;;
+    printf '{"metadata":{"name":"s","uid":"%s","annotations":{"facis.ztd/admission-proof-run":"%s"}},"spec":{"initContainers":[{"name":"istio-proxy","image":"%s/proxy-runtime@sha256:%s"}],"containers":[{"name":"app","image":"%s/fixtures/app@%s"}]},"status":{"phase":"Running","initContainerStatuses":[{"name":"istio-proxy","imageID":"p@sha256:%s","ready":true,"started":true,"state":{"running":{}}}],"containerStatuses":[{"name":"app","imageID":"a@%s","ready":true,"started":true,"state":{"running":{}}}]}}\n' "$uid" "$id" "$R" "$side" "$R" "$F" "$side" "$run"; exit 0 ;;
   *"get ns kube-system"*) uid=a39ae8ea-ac02-4aec-9c13-cda127b17e2d; [ "$CASE" != cluster ] || uid=other
     echo "{\"metadata\":{\"uid\":\"$uid\"}}"; exit 0 ;;
   *"get ns ztd-m3-b"*) echo '{"metadata":{"name":"ztd-m3-b","uid":"n","labels":{"facis.ztd/admission-proof":"true","istio-injection":"enabled"}}}'; exit 0 ;;
@@ -81,17 +104,23 @@ case "$args" in
   *applications.argoproj.io*) [ "$CASE" != noapps ] || { echo '{"items":[]}'; exit 0; }
     jq -n '{items: [("admission-constraints", "admission-exemptions", "admission-templates", "ztd-admission") | {metadata: {name: .}, spec: {source: {targetRevision: "b"}}, status: {sync: {revision: "r", status: "Synced"}, health: {status: "Healthy"}}}]}'; exit 0 ;;
   *"gatekeeper-system get deploy"*) [ "$CASE" != images ] || exit 1
-    jq -n --arg d "$D" '{items: [("gatekeeper-audit", "gatekeeper-controller-manager", "ztd-admission-provider") | {metadata: {name: .}, status: {readyReplicas: 1}, spec: {template: {spec: {containers: [{image: ("i@sha256:" + $d)}]}}}}]}'; exit 0 ;;
+    want=2; ready=2; [ "$CASE" != onereplica ] || { want=1; ready=1; }; [ "$CASE" != halfready ] || ready=1
+    jq -n --arg d "$D" --argjson w "$want" --argjson r "$ready" '{items: [["gatekeeper-audit", 1, 1], ["gatekeeper-controller-manager", 2, 2], ["ztd-admission-provider", $w, $r]] | map({metadata: {name: .[0]}, status: {readyReplicas: .[2]}, spec: {replicas: .[1], template: {spec: {containers: [{image: ("i@sha256:" + $d)}]}}}})}'; exit 0 ;;
+  *"get endpointslices"*) second=true; [ "$CASE" != endpoint ] || second=false
+    jq -n --argjson s "$second" '{items: [{endpoints: [{addresses: ["192.0.2.8"], targetRef: {name: "p1"}, conditions: {ready: true}}, {addresses: ["192.0.2.9"], targetRef: {name: "p2"}, conditions: {ready: $s}}]}]}'; exit 0 ;;
   *"get configmap ztd-admission-provider-trust"*) list='[]'; [ "$CASE" != allowlist ] || list="[\"$R/fixtures/app@$F\"]"
-    jq -n --rawfile key "$KEY" --argjson list "$list" --arg r "$R" '{data: {"policy.json": ({repositories: [$r], publicKeys: $key, allowedDigests: $list} | tojson)}}'; exit 0 ;;
+    jq -n --rawfile key "$KEY" --argjson list "$list" --arg r "$R" --arg c "$CASE" '(if $c == "badkey" then "-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----\n" else $key end) as $k
+      | {data: {"policy.json": ({repositories: [$r], publicKeys: $k, allowedDigests: $list} | tojson)}}'; exit 0 ;;
   *"get pods"*) [ "$CASE" != nolist ] || exit 1
-    if [ "$CASE" = restart ] && has unsigned-asked; then pods 1; else pods 0; fi; exit 0 ;;
+    more=""; [ "$CASE" != otherrun ] || more=',{"metadata":{"name":"ztd-admission-proof-signed-0","uid":"o"},"spec":{"containers":[]},"status":{}}'
+    if [ "$CASE" = restart ] && grep -q unsigned "$STATE/sent" 2>/dev/null; then pods 1; else pods 0 "$more"; fi; exit 0 ;;
 esac
 echo "the simulated kubectl has no answer for: $args" >&2; exit 9
 STUB
 chmod +x "$work/bin/kubectl" "$work/bin/openssl"
 
 bad=0; n=0
+wrong() { echo "BAD  $*"; bad=$((bad + 1)); }
 # try <case> <expected exit> <pods left> <text the verdict must hold>
 try() {
   local status left text ok=ok
@@ -100,7 +129,8 @@ try() {
   left=0; [ ! -e "$STATE/signed" ] || left=$((left + 1)); [ ! -e "$STATE/unsigned" ] || left=$((left + 1))
   text=$(cat "$work/record-$1/verdict.txt")
   [ "$status" -eq "$2" ] && [ "$left" -eq "$3" ] && grep -qF -- "$4" <<<"$text" || ok=BAD
-  if [ "$2" -eq 0 ]; then grep -q 'VERDICT PASS' <<<"$text" || ok=BAD; else ! grep -q 'VERDICT PASS' <<<"$text" || ok=BAD; fi
+  case "$2" in 0) grep -q 'VERDICT PASS' <<<"$text" || ok=BAD ;; 3) grep -q 'VERDICT INCONCLUSIVE' <<<"$text" || ok=BAD ;; *) grep -q 'VERDICT FAIL' <<<"$text" || ok=BAD ;; esac
+  [ "$2" -eq 0 ] || ! grep -q 'VERDICT PASS' <<<"$text" || ok=BAD
   # Nothing the run writes may hold an address, a host or a local path.
   ! grep -rqE '192\.0\.2\.|example\.test|/home/|/Users/' "$work/record-$1" || ok=BAD
   ! grep -rqF -- "$repo" "$work/record-$1" || ok=BAD
@@ -109,31 +139,44 @@ try() {
 }
 try normal 0 0 'unsigned pod refused only because'
 try cold 0 0 'no verdict (attempt 1), sent again'
-try lost 0 0 'created by an attempt whose answer was lost'
+try lost 0 0 "the create's answer was lost; the pod has this run's annotation"
+# The unsigned pod exists, or is refused for something else: FAIL.
 try admitted 1 0 'unsigned pod admitted'
-try down 1 0 'without a verdict'
-try webhook 1 0 'without a verdict'
-try network 1 0 'without a verdict'
 try late 1 0 'unsigned pod admitted'
-try stored 1 0 'an unsigned pod exists'    # admission answers the repeat before storage does
+try appears 1 0 'an unsigned pod of this run exists'    # seen only at clean-up
 try mesh 1 0 'refused for another reason'
-try two 1 0 'refused for another reason'
 try otherimage 1 0 'refused for another reason'
-try both 1 0 'refused for another reason'
+# No whole, single and confirmed refusal: INCONCLUSIVE.
+for c in down webhook network refusedconn two both mixed mixeddown warned; do try "$c" 3 0 'no verdict on the unsigned pod, or a mixed answer'; done
+try unread 3 0 'LEFT BEHIND, or could not be read'
+# Another's pod under this run's name, after a lost answer, at an interruption or just before the deletion: it stays.
+try foreign 3 1 "is not this run's pod: left alone"
+try lateforeign 3 1 "is not this run's pod: left alone"
+try swap 3 1 "is not this run's pod: left alone"
+try foreignint 130 1 "is not this run's pod: left alone"
+try interrupted 130 0 'VERDICT FAIL: interrupted'
+try lostint 130 0 'VERDICT FAIL: interrupted'
+try nodelete 3 1 'LEFT BEHIND'
+try delonce 0 0 'VERDICT PASS'
+# The signed pod.
 try refused 1 0 'signed pod refused'
 try notready 1 0 'not Ready in 180 s'
 try identity 1 0 'does not show the identity'
 try digest 1 0 'containers running their declared digest: expected'
 try sidecar 1 0 "signed pod's sidecar image: expected"
 try restart 1 0 "other pods changed"
-try interrupted 130 0 'VERDICT FAIL: interrupted'
-try foreign 1 1 'signed pod refused'       # a pod of the same name that this run did not create stays
-try nodelete 1 1 'LEFT BEHIND'
+# The state before the proof: nothing may be sent.
 for c in cluster:'not zone B' trustdomain:'trust domain of the mesh: expected' images:'admission-images.json: not read' noapps:'policy-source.json: not read' \
-  openssl:'fingerprint could not be computed' nolist:'could not be listed' allowlist:'allowedDigests' dryrun:'constraints that deny'; do
+  openssl:'could not be decoded' badkey:'could not be decoded' nolist:'could not be read' otherrun:'pods of another proof run exist' allowlist:'allowedDigests' dryrun:'constraints that deny' \
+  onereplica:"replicas desired/ready: expected '2/2', read '1/1'" halfready:"replicas desired/ready: expected '2/2', read '2/1'" endpoint:"ready endpoints of the provider's Service: expected '2', read '1'"; do
   try "${c%%:*}" 1 0 "${c#*:}"
-  [ ! -e "$work/record-${c%%:*}/signed-create.txt" ] || { echo "BAD  ${c%%:*} created a pod"; bad=$((bad + 1)); }
+  [ ! -e "$work/state-${c%%:*}/sent" ] || wrong "${c%%:*}: a create was sent"
 done
-[ ! -e "$work/state-foreign/deleted" ] || { echo "BAD  foreign: a pod this run did not create was deleted"; bad=$((bad + 1)); }
+for c in openssl badkey; do [ ! -e "$work/record-$c/trust.json" ] || wrong "$c: a fingerprint was recorded"; done
+for c in foreign lateforeign foreignint; do
+  k=signed; [ "$c" != lateforeign ] || k=unsigned
+  ! grep -q "proof-$k-" "$work/state-$c/deleted" 2>/dev/null || wrong "$c: a deletion was sent for another's pod"
+done
+[ "$(cut -d' ' -f2 "$work"/state-*/sent | sort -u | wc -l)" -eq "$(find "$work" -name sent | wc -l)" ] || wrong "two runs used the same id"
 echo "$n cases, $bad bad; records in $work"
 [ "$bad" -eq 0 ]
