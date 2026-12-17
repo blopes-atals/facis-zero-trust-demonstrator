@@ -74,8 +74,8 @@ differs.
 No workload, label, policy or release is changed. A pod is the run's own only when its annotation holds the
 run's id. The script reads that before it deletes, and the deletion names the pod's UID, so the API server
 refuses it for any other pod. During the clean-up it ignores signals; if the API server does not answer, this
-can take several minutes. A create that got no answer is waited for, 40 s from the request, before its pod is
-recorded as gone.
+can take several minutes. A create that got no answer is waited for, 40 s after the command ended, before its
+pod is recorded as gone.
 
 | Verdict | Exit | Meaning |
 |---|---|---|
@@ -163,12 +163,12 @@ Where the live zone differs from this repository:
 
 ## What is tested, and what is not yet
 
-`tools/prove_test.sh` runs the script against a simulated `kubectl`, with no cluster: 47 cases. Four may pass:
+`tools/prove_test.sh` runs the script against a simulated `kubectl`, with no cluster: 51 cases. Five may pass:
 normal; a time-out followed by the refusal; a create whose answer was lost; a deletion that worked at the
-second try. Among the others: an admitted unsigned pod; time-outs only; the refusal followed by a time-out or
-any other line; another's pod that takes the name after a lost answer, at an interruption or just before the
-deletion (it stays); this run's own pod stored after an interruption (it is deleted); one replica, one ready
-replica or one ready endpoint; a key that does not decode.
+second try; one failed read of the signed pod. Among the others: an admitted unsigned pod; time-outs only; the
+refusal followed by a time-out or any other line; another's pod that takes the name after a lost answer, at an
+interruption or just before the deletion (it stays); this run's own pod stored after an interruption (it is
+deleted); one replica, one ready replica or one ready endpoint; a key that does not decode.
 
 The deletion by UID was also tried on a real API server (kind, Kubernetes 1.35.8): with another UID it answers
 `Conflict` and the pod stays.

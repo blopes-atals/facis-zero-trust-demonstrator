@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests prove.sh against a simulated kubectl: no cluster is contacted and no request is forwarded.
-# Each case changes one answer; only "normal", "cold", "lost" and "delonce" may end in VERDICT PASS.
+# Each case changes one answer; only "normal", "cold", "lost", "delonce" and "blink" may end in VERDICT PASS.
 #
 #   prove_test.sh [work directory]    default: a new temporary directory, kept for reading
 set -uo pipefail
@@ -51,6 +51,8 @@ case "$args" in
           network) echo 'Unable to connect to the server: dial tcp 192.0.2.7:443: i/o timeout' >&2; exit 1 ;;
           refusedconn) echo 'The connection to the server api.zone.example.test:443 was refused - did you specify the right host or port?' >&2; exit 1 ;;
           appears) if once late; then (sleep 3; echo "uid-u $id" > "$STATE/unsigned") > /dev/null 2>&1 & lost; fi ;;    # stored after the next attempt was refused
+          servertimeout) if once late; then (sleep 3; echo "uid-u $id" > "$STATE/unsigned") > /dev/null 2>&1 &    # the same, after a server time-out
+            echo 'Error from server (Timeout): error when creating "STDIN": the server was unable to return a response in the time allotted' >&2; exit 1; fi ;;
           late) if once late; then echo "uid-u $id" > "$STATE/unsigned"; lost; fi; exists ;;
           lateforeign) if once late; then echo "uid-f other" > "$STATE/unsigned"; lost; fi; exists ;;
           mesh) echo 'Error from server (Forbidden): pods is forbidden: ValidatingAdmissionPolicy proxy-takes-spire-socket denied request: capture rule' >&2; exit 1 ;;
@@ -70,6 +72,7 @@ case "$args" in
           foreign) if once lost; then echo "uid-f other" > "$STATE/signed"; lost; fi; exists ;;       # the answer is lost, then another's pod has the name
           foreignint) echo "uid-f other" > "$STATE/signed"; interrupt; lost ;;
           tardy) (sleep 3; echo "uid-s $id" > "$STATE/signed") > /dev/null 2>&1 & interrupt; lost ;;    # stored after the interruption
+          slow) interrupt; sleep 5; (sleep 2; echo "uid-s $id" > "$STATE/signed") > /dev/null 2>&1 & lost ;;    # the create itself outlasts the wait
           lostint) echo "uid-s $id" > "$STATE/signed"; interrupt; lost ;;
         esac
         echo "uid-s $id" > "$STATE/signed"; echo created; exit 0 ;;
@@ -84,10 +87,12 @@ case "$args" in
   *" wait "*) [ "$CASE" != interrupted ] || { interrupt; sleep 1; }
     [ "$CASE" != notready ]; exit ;;
   *" exec "*) [ "$CASE" != exchanged ] || echo "uid-f other" > "$STATE/signed"
-    sa=default; [ "$CASE" != identity ] || sa=other
+    : > "$STATE/exec"; sa=default; [ "$CASE" != identity ] || sa=other
     printf '{"certificates":[{"cert_chain":[{"subject_alt_names":[{"uri":"spiffe://zone-b.trust.facis.cloud/ns/ztd-m3-b/sa/%s"}],"valid_from":"a","expiration_time":"b"}]}]}\n' "$sa"; exit 0 ;;
   *"get pod ztd-admission-proof-"*" -o json"*)
     [ "$CASE" != unread ] || [ "$kind" != unsigned ] || { echo 'Unable to connect to the server: EOF' >&2; exit 1; }
+    [ "$CASE" != blink ] || [ ! -e "$STATE/exec" ] || ! once blink || { echo 'Unable to connect to the server: EOF' >&2; exit 1; }
+    [ "$CASE" != blind ] || [ ! -e "$STATE/exec" ] || [ "$kind" != signed ] || [ "$(wc -l < "$STATE/exec")" -ge 3 ] || { echo x >> "$STATE/exec"; echo 'Unable to connect to the server: EOF' >&2; exit 1; }
     [ -e "$STATE/$kind" ] || nf
     read -r uid id < "$STATE/$kind"
     run=$F; [ "$CASE" != digest ] || run=sha256:$D
@@ -144,6 +149,7 @@ try lost 0 0 "the create's answer was lost; the pod has this run's annotation"
 try admitted 1 0 'unsigned pod admitted'
 try late 1 0 'unsigned pod admitted'
 try appears 1 0 'an unsigned pod of this run exists' 8    # seen only at clean-up
+try servertimeout 1 0 'an unsigned pod of this run exists' 8
 try mesh 1 0 'refused for another reason'
 try otherimage 1 0 'refused for another reason'
 # No whole, single and confirmed refusal: INCONCLUSIVE.
@@ -157,6 +163,7 @@ try foreignint 130 1 "is not this run's pod: left alone"
 try interrupted 130 0 'VERDICT FAIL: interrupted'
 try lostint 130 0 'VERDICT FAIL: interrupted'
 try tardy 130 0 'VERDICT FAIL: interrupted' 8; [ -e "$work/state-tardy/gone-signed" ] || wrong "tardy: the late pod was not deleted"
+try slow 130 0 'VERDICT FAIL: interrupted' 4; [ -e "$work/state-slow/gone-signed" ] || wrong "slow: the late pod was not deleted"
 try nodelete 3 1 'LEFT BEHIND'
 try delonce 0 0 'VERDICT PASS'
 # The signed pod.
@@ -164,6 +171,8 @@ try refused 1 0 'signed pod refused'
 try notready 1 0 'not Ready in 180 s'
 try identity 1 0 'does not show the identity'
 try exchanged 1 1 'the signed pod changed while its certificate was read'
+try blink 0 0 'VERDICT PASS'    # one failed read after the exec
+try blind 3 0 'could not be read again'
 try digest 1 0 'containers running their declared digest: expected'
 try sidecar 1 0 "signed pod's sidecar image: expected"
 try restart 1 0 "other pods changed"

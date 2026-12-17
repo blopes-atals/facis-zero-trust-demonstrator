@@ -32,7 +32,7 @@ run=$(openssl rand -hex 8)
 [[ "$run" =~ ^[0-9a-f]{16}$ ]] || { echo "no random run id" >&2; exit 2; }
 OWNER=facis.ztd/admission-proof-run
 SIGNED=ztd-admission-proof-signed-$run UNSIGNED=ztd-admission-proof-unsigned-$run
-failures=0; doubts=0; asked=""; cleaned=0; due_signed=0; due_unsigned=0
+failures=0; doubts=0; asked=""; cleaned=0; due_signed=0; due_unsigned=0; sending=""
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 # Addresses (IPv4, also with - or _, and IPv6), hosts in URLs and network errors, and local paths.
 mask() {
@@ -87,12 +87,13 @@ look() {
 # Deletes this run's pods. Every name that was sent is read again: a pod without this run's annotation is
 # left alone, and the deletion names the UID just read, so the API server refuses it for any other pod.
 # A pod whose create was not answered may still appear, even when a later attempt was answered: until due_* (in
-# SECONDS, SETTLE after the last such request) it does not count as absent.
+# SECONDS, SETTLE after the last such command ended) it does not count as absent.
 remove() {
   local p n unread admitted due
   [ "$cleaned" -eq 0 ] || return 0
   trap '' INT TERM HUP
   cleaned=1
+  [ -z "$sending" ] || eval "due_$sending=$((SECONDS + SETTLE))"    # interrupted during a create
   [ -z "$asked" ] || note "cleaning up; signals are ignored until it ends (minutes, if the API server does not answer)"
   for p in $asked; do
     unread=0; admitted=0; due=$due_signed; [ "$p" != "$UNSIGNED" ] || due=$due_unsigned
@@ -216,6 +217,12 @@ fi
 # The one answer that proves the refusal, whole: one denial, of one rule, with one code, for this image.
 REFUSED='Error from server (Forbidden): error when creating "STDIN": admission webhook "validation.gatekeeper.sh" denied the request: '
 REFUSED+="[ztd-verified-images] ADM-UNSIGNED: no valid signature by a trusted key for $unsigned_image"
+# stored_or_not <exit status> <answer>: whether the answer settles that the pod was stored, or that it was not.
+# It must be one line. Any other server error, such as (Timeout), leaves it open.
+stored_or_not() {
+  [ "$1" -ne 0 ] || return 0
+  [[ "$2" != *$'\n'* ]] && grep -qE '^Error from server (\((Forbidden|Invalid|BadRequest|AlreadyExists)\)|\(InternalError\): .*failed calling webhook)' <<<"$2"
+}
 # attempt signed|unsigned <pod name>: sends the create and sets result to
 #   created    the pod is in the API server with this run's annotation, whatever the answer was
 #   refused    no pod, and the whole answer is the expected refusal
@@ -223,13 +230,14 @@ REFUSED+="[ztd-verified-images] ADM-UNSIGNED: no valid signature by a trusted ke
 #   unknown    a mixed answer, no verdict, or a create that could not be confirmed
 # A time-out or an unreachable verifier proves nothing: the request is sent again, up to TRIES times.
 attempt() {
-  local n=1 answer status before=0
+  local n=1 answer status
   asked="$asked $2"
   while :; do
-    eval "before=\$due_$1 due_$1=$((SECONDS + SETTLE))"    # until it is answered
+    sending=$1
     answer=$(sed "s/RUN/$run/" "$manifests/pod-$1.yaml" | k create -o name -f - 2>&1); status=$?
     printf '%s attempt %s exit %s\n%s\n' "$(now)" "$n" "$status" "$(mask <<<"$answer")" >> "$out/$1-create.txt"
-    if [ "$status" -eq 0 ] || grep -q '^Error from server (' <<<"$answer"; then eval "due_$1=$before"; fi
+    stored_or_not "$status" "$answer" || eval "due_$1=$((SECONDS + SETTLE))"
+    sending=""
     look "$2"
     case "$found" in
       own) [ "$status" -eq 0 ] || note "      $1: the create's answer was lost; the pod has this run's annotation"
@@ -278,8 +286,10 @@ else
   k -n "$NS" exec "$SIGNED" -c istio-proxy -- pilot-agent request GET certs 2>/dev/null \
     | jq '[.certificates[]?.cert_chain[]? | {identity: [.subject_alt_names[]?.uri], validFrom: .valid_from, expires: .expiration_time}]' \
       > "$out/signed-pod-identity.json" 2>/dev/null
-  look "$SIGNED"
-  if [ "$found" != own ] || [ "$uid" != "$signed_uid" ]; then
+  for n in 1 2 3; do look "$SIGNED"; [ "$found" = unread ] || break; sleep "$PAUSE"; done
+  if [ "$found" = unread ]; then
+    doubt "the signed pod could not be read again after its certificate"
+  elif [ "$found" != own ] || [ "$uid" != "$signed_uid" ]; then
     fail "the signed pod changed while its certificate was read"
   elif jq -e --arg id "$IDENTITY" '[.[].identity[]? | select(. == $id)] | length > 0' "$out/signed-pod-identity.json" >/dev/null 2>&1; then
     pass "signed pod holds its mesh identity: $IDENTITY"
