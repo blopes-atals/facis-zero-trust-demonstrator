@@ -19,7 +19,7 @@ def missing(want, live, path=""):
         return [p for k, v in want.items() for p in missing(v, live.get(k), path + "/" + str(k))]
     if isinstance(want, list) and isinstance(live, list) and len(want) == len(live):
         return [p for i, (a, b) in enumerate(zip(want, live)) for p in missing(a, b, "%s/%d" % (path, i))]
-    return [] if want == live else [path]
+    return [] if json.dumps(want, sort_keys=True) == json.dumps(live, sort_keys=True) else [path]  # 1 is not true
 
 
 with open(sys.argv[1]) as f:

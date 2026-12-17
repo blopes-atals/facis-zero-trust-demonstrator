@@ -85,14 +85,19 @@ came from earlier versions of `run.sh`.
 | The zone over the whole evening | from 21:29 on, the 95 objects recorded then: same UIDs, generations, content, readiness and restarts |
 
 The first full rehearsal (21:04) and the first route check used earlier versions of the scripts. `run.sh before`
-then ran its checks and rehearsals on the zone ([`before.txt`](records/before.txt)). That run used the version before
-the last one: since then `before` also records its commit and time, stops if it cannot hash the recovery, ignores
-`HELM_KUBE*` variables and does not load Python modules from the current directory. This version ran only in the
-simulation; the run on 17 December starts with it. The
+then ran its checks and rehearsals on the zone ([`before.txt`](records/before.txt)). That run used an earlier version:
+since then `before` also needs the watch of the pods and two ready endpoints of the provider, checks the types of the
+rehearsed values, records its commit and time, and ignores variables that redirect Helm or Python. This version never ran
+on the zone; the deploy starts with it. The
 `upgrade`, `check`, `repeat` and `end` steps were tried only against simulated `helm` and `kubectl`
 ([`simulated-run.txt`](records/simulated-run.txt)). What a snapshot comparison
 accepts and refuses is tested by [`test-snapshots.py`](tools/test-snapshots.py), which needs no cluster
 ([`snapshot-tests.txt`](records/snapshot-tests.txt)): a new UID of the schema ServiceAccount alone is a FAIL.
+[`test-values.py`](tools/test-values.py) does the same for the types of the values
+([`value-tests.txt`](records/value-tests.txt)) and [`test-watch.py`](tools/test-watch.py) for the watch
+([`watch-tests.txt`](records/watch-tests.txt)). Both were also tried on a throwaway kind cluster, Kubernetes 1.35
+([`kind-checks.txt`](records/kind-checks.txt)): the watch against a real API server, with a cut connection, and the
+comparison of the values on what Helm 4.3.0 itself stores for the six releases.
 
 The records are [`rehearsals.txt`](records/rehearsals.txt),
 [`job-pods-managers.txt`](records/job-pods-managers.txt),
@@ -113,23 +118,26 @@ Two refusals are on record:
 
 ## First deploy: conditions
 
-Proposed for 17 December, in the order of the table, the public entry last.
+Planned for 17 December and postponed until after the demonstration of 18 December, because the admission provider
+keeps timing out. In the order of the table, the public entry last.
 
 - Before the first release: a new `before` confirms both routes and the packages, takes a new capture, archives the
   retained revisions and prepares the recovery without the selector. Its folder holds complete release Secrets:
   private, outside Git, kept until the channel cutover is over.
 - One pass, one release after the other.
 - `--history-max 0` on every upgrade, repeats included. Helm's default of ten would delete the oldest revisions.
+- A read-only watch of the pods runs from before `before` until `end`: a pod born or gone, also between two captures, or
+  an interrupted watch stops the writing.
 - A -> B and the guard's `200` are tested before and after each release.
 - The token store runs once with `--no-hooks`, after `migrate status` shows nothing pending. Both recorded
   hooks are checked afterwards. A supervised repeat checks `migrate status` again and keeps `--no-hooks`.
 - Any failure stops the run, and the state is checked. One supervised repeat is possible in the whole run, only for a
   proven `ADM-PROVIDER-DOWN` alone, with the zone unchanged and both routes working.
-- A rollback goes only to the revision that this run verified: values, computed values, manifest and hooks.
+- A rollback goes only to the revision that this run verified: values and computed values, types included, manifest and
+  hooks.
 - Time: `run.sh before` took one to three minutes, most of it on the routes, which are checked again before and
-  after each release; the six upgrades with their checks should take about three quarters of an hour if nothing fails. Reserve
-  two hours before the general rehearsal, for recovery and a full test. With less time, or after any failed check, postpone until after
-  the demonstration. The freeze is Friday 18 December, 14:00 CET.
+  after each release; the six upgrades with their checks should take about an hour if nothing fails. Reserve
+  two hours, for recovery and a full test. With less time, or after any failed check, postpone.
 
 ## Second deploy
 

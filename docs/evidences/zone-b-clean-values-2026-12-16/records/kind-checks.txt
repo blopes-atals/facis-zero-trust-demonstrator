@@ -1,0 +1,18 @@
+17 December 2026, a throwaway kind cluster, Kubernetes 1.35.8, kubectl 1.37.1, Helm 4.3.0. Not zone B.
+
+The watch, `run.sh watch` with segments of 30 s
+  quiet namespace, one pod                      the gate passes, after 28 s
+  the node of the API server is paused          the gate refuses, after 45 s
+                                                INTERRUPTED: the server did not close the watch in time
+  the watch is started again                    it resumes; the gate refuses without a new segment, and passes after 27 s
+  stopped by hand; a pod is born and gone
+  the watch is started again                    it resumes and reports POD ADDED and POD DELETED of that pod
+                                                the gate refuses at once
+  the `stop` file that `end` writes             the watch ends by itself
+
+The values. The charts of the six packages without their templates, installed with another value, then
+upgraded with the approved values; read back with `helm get values -o json`, and with `--all`
+  ztd-resource ztd-participant ztd-connector ztd-guard ztd-token-store ztd-edge
+                                                PASS, against their own dry run and against the zone's rehearsal
+  ztd-token-store with schema.dropOnUninstall=1 the recorded values are not the approved ones
+                                                the check before this change accepted it

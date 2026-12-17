@@ -13,21 +13,23 @@ Never, on these releases:
 
 ## Conditions to start
 
-Planned for 17 December. Start only when every one of these holds:
+Postponed until after the demonstration of 18 December. Start only when every one of these holds:
 
-- the approval names this commit, and nobody else works on `ztd-m3-b`;
-- two free hours are left before the general rehearsal. If that window is lost, postpone until after the
-  demonstration;
-- a new `before`, in a new `ZTD_WORK`, has just passed. That is what confirms A -> B, the guard's `200` and the six
-  packages, and takes the new capture. `run.sh` refuses to start the first release more than an hour after it, or with
+- the approval names this commit and one supervised pass, and nobody else works on `ztd-m3-b`. The proof of the
+  image admission rules, which creates pods, runs outside this window;
+- the admission provider is 2/2 with two ready endpoints, A -> B works and the guard answers `200`;
+- two free hours are left in the window. If it is lost, postpone. The same when the provider keeps timing out on real
+  admissions, which is why the deploy was postponed;
+- the watch of the pods runs, and a new `before` of this commit, in a new and private `ZTD_WORK`, has just passed. That
+  is what confirms the provider, A -> B, the guard's `200` and the six packages, and takes the new capture. `run.sh` refuses to start the first release more than an hour after it, or with
   a `before` of another commit.
 
 Then one pass, one release after the other, always with `--history-max 0`; the token store after `migrate status`
 and with `--no-hooks`.
 
 Every `ZTD_WORK`, rehearsals included, holds complete Helm release Secrets. They stay private and outside Git, are kept
-until the channel cutover is over, and are then all deleted. `run.log` can hold addresses, for example in a connection
-error: mask and check it before anything from it goes into `records/`.
+until the channel cutover is over, and are then all deleted. `run.log` and `watch/kubectl.err` can hold addresses, for example in a connection error, and
+`run.log` also full node names, in a comparison that fails: mask both and check before anything goes into `records/`.
 
 ## Set up
 
@@ -35,6 +37,7 @@ Needs bash, Helm 4.3.0, kubectl, jq, Python 3 with PyYAML, perl, curl, uuidgen a
 From the root of a checkout of the approved commit:
 
 ```bash
+unset PYTHONPATH "${!HELM_KUBE@}"   # in both terminals; run.sh does it for itself, a command typed by hand does not
 export KUBECONFIG=<zone A kubeconfig>:<zone B kubeconfig>
 export ZTD_CONTEXT=zerotrust-b
 export ZTD_APPROVED_COMMIT=<the 40-character commit the approval names>
@@ -45,6 +48,14 @@ run=docs/evidences/zone-b-clean-values-2026-12-16/tools/run.sh
 ```
 
 ## Run
+
+In a second terminal with the same variables, first and until `end` has passed:
+
+```bash
+$run watch
+```
+
+Then, in the first:
 
 ```bash
 $run before
@@ -57,7 +68,7 @@ $run upgrade ztd-edge
 $run end
 ```
 
-**`before`** stores nothing on the zone. It checks the commit, the hashes, the admission provider (2/2), that
+**`before`** stores nothing on the zone. It checks the commit, the hashes, the watch, the admission provider (2/2, two ready endpoints), that
 the six releases are `deployed` at revisions 9, 6, 6, 4, 12 and 6, the token store's hooks and both routes. It
 archives every retained revision, takes the first snapshot (see [What a snapshot compares](#what-a-snapshot-compares)), rehearses each release and leaves `rehearsal/<release>.objects.json`, the prepared
 recovery without the selector, hashed in `recovery.sha256`.
@@ -70,7 +81,8 @@ the release's revision, those of the releases before it, and both routes again, 
    migration applied, with the right checksums. A pending migration or an unexpected hook stops the run.
 2. Warm-up: rehearses the release until it passes three times in a row, at most six tries. Only
    `ADM-PROVIDER-DOWN` is tried again, because a dry run stores nothing. This only warms the provider's cache: three
-   passes do not show that the upgrade will pass. The zone must then still match the first snapshot,
+   passes do not show that the upgrade will pass. The rehearsed values must be the approved file's, types included.
+   The zone must then still match the first snapshot, no pod may have been born or gone,
    and the cluster, the six statuses and the release's revision are checked once more.
 3. The only command that writes:
 
@@ -80,12 +92,13 @@ the release's revision, those of the releases before it, and both routes again, 
    ```
 
    with `--no-hooks` for `ztd-token-store` on zone B, in a supervised repeat too.
-4. The release is `deployed`, one revision later. The snapshot is unchanged and both routes pass. Then that revision is read back and does not name the removed node; its
+4. The release is `deployed`, one revision later. The snapshot is unchanged, no pod was born or gone, and both routes pass. The watch is asked again at the end. Then that revision is read back and does not name the removed node; its
    values are the approved file's, its computed values the approved package's defaults with them on top, and its
-   manifest and hooks the rehearsed ones, images included. Only then is it a rollback target.
+   manifest and hooks the rehearsed ones, images included. Values are compared as canonical JSON, which keeps the types:
+   the number `1` is not `true`. Only then is it a rollback target.
 
 **`end`** lists the clean revisions, writes `ztd-edge.direct.values.yaml`, the clean values of the entry in
-direct mode, with its hash, and compares the zone and tests both routes a last time.
+direct mode, as JSON, which is YAML too, with its hash, and compares the zone and tests both routes a last time.
 
 ### What a snapshot compares
 
@@ -95,19 +108,41 @@ Any difference is a FAIL, **also a new UID of the ServiceAccount or the NetworkP
 `ztd-token-store-schema`**: with `--no-hooks` nothing may recreate them. Only on an isolated cluster, after
 the normal hooks ran, does `run.sh` accept a new UID for these two.
 
+### The watch of the pods
+
+A pod can be born and gone between two snapshots. `watch` lists the pods once and then follows every change, reads
+only. It asks the server for one segment of 30 seconds after the other, each from the last version it saw. Only a segment
+that the server closed in time counts as proof; silence does not. Before every write, and before a release is accepted,
+`run.sh` waits for a segment that ends after its question, at most a minute, and asks once more right before the write.
+
+- **A pod was born or gone**, whatever the reason: nothing more is written, and the run ends here. Only if no
+  release was upgraded yet, and once the cause is known, may a new one begin: a new `ZTD_WORK` in both terminals, `watch`, `before`. `watch/events.jsonl`
+  names the pod and its owner.
+- **The watch is interrupted** (a lost connection, a closed terminal, the server closing it early): nothing more is
+  written until it runs again. Find the cause, start `$run watch` again with the same `ZTD_WORK`, then take the step that
+  the table below gives. It resumes from the last version it saw, so the server repeats what was missed and no gap is left.
+- **The watch is lost**: the server no longer has what was missed. That gap cannot be closed: the run ends here, with
+  the same exception. Never delete anything in `watch/`, and never start `watch` from a loop.
+
+An upgrade that is already running is not cut off: Helm finishes, and then the release is not accepted.
+`end` closes the watch. If the run ends earlier, stop it with Ctrl-C.
+
 ### One repeat
 
 A failure in production means: stop and check the state. `repeat` exists once for the whole run, not once per
 release. Once it has printed the line `UPGRADE <release>`, it is used up, however it ends. It needs a `check` before it and refuses unless
 `ADM-PROVIDER-DOWN` was the only error Helm recorded in the failed revision, that revision is the one this run made,
-the zone is unchanged, the provider is 2/2, the other releases are `deployed`, both routes pass and the warm-up passes.
+the zone is unchanged, the watch has no gap, the provider is 2/2 with two ready endpoints, the other releases are `deployed`, both routes pass and the warm-up passes.
+It is recorded as a failure of the admission provider. Any other failure, or a second one, ends the run: the releases
+that were verified stay, and the rest needs a new approval.
 
 ### When the admission provider does not answer
 
 `ADM-PROVIDER-DOWN` means that the signature check did not finish within a second. It is not a fault of the chart, nor a
 missing signature, and it is not hidden either: every refusal stays in `run.log`, also one in a rehearsal that then
-passed. List them with `grep -n 'ADM-PROVIDER-DOWN: ' "$ZTD_WORK/run.log"` (one refusal can take
-more than one line) and report them with the result.
+passed. Every step ends with their number so far, when there are any. List them with `grep -n 'ADM-PROVIDER-DOWN: ' "$ZTD_WORK/run.log"` (one refusal can take
+more than one line) and report all of them with the result, whatever the next warm-up did, and
+those of every earlier `ZTD_WORK` of the day too.
 
 No pod should be created by this run, because the live pod templates do not change. If one is created all the same, its
 first creation can be refused; the ReplicaSet controller then tries again by itself. Helm does not report that refusal:
@@ -125,12 +160,14 @@ A new pod or ReplicaSet is a changed zone, whatever the reason and even when it 
 |---|---|
 | `STOP` in `before` | Nothing was stored. Find the cause; start again with a new `ZTD_WORK` |
 | `STOP` in `upgrade` before the line `UPGRADE <release>` | Nothing was written for this release. Find the cause; `$run upgrade <release>` may run again only if the zone still matches the first snapshot, which it checks. If it does not and no release was upgraded yet, start again with `before` and a new `ZTD_WORK` |
-| `STOP` in `end` | `end` only reads: run it again. If the zone changed or a release moved to another revision, it keeps stopping, but by then it has listed the clean revisions and written `ztd-edge.direct.values.yaml` |
+| `STOP` in `end` | `end` only reads: run it again. If the zone changed or a release moved to another revision, it keeps stopping, but by then it has listed the clean revisions and written `ztd-edge.direct.values.yaml`. Not when a release is no longer `deployed`: that stops it at once |
+| `no watch of the pods`, or the watch `is interrupted` | Nothing is written while it does not run. Start `$run watch` again, see [The watch of the pods](#the-watch-of-the-pods); then go on with this table's row for the step that stopped |
+| `a pod was born or gone`, or the watch `is lost` | Stop; the run ends here. If nothing was upgraded yet, see [The watch of the pods](#the-watch-of-the-pods). After the line `UPGRADE <release>`, `$run check <release>` still says whether a live object changed. That release is not accepted, so it has no rollback target; the ones before it stay clean |
 | `STOP` in `upgrade` or `repeat` after the line `UPGRADE <release>` | `$run check <release>`. It only reads, and may be run again. It either finishes the release's checks (`PASS`: go on with the next release) or says what is wrong |
 | `STOP` in `repeat` before the line `UPGRADE <release>` | Nothing was written by it. Find the cause, then `$run repeat <release>` again |
 | A step was killed or interrupted, or `STOP: another step is running` | Do not `kill` a step. First make sure that no `run.sh` and no `helm` process is left; then remove `$ZTD_WORK/lock`. If the line `UPGRADE <release>` was printed, go on with `$run check <release>` (`is done` means that the step finished by itself: next release); if not, run the same step again |
 | `check` says `failed`, unchanged, `ADM-PROVIDER-DOWN` alone | Nothing to restore. With supervision, `$run repeat <release>`, [once](#one-repeat) |
-| `check` says `the run ends here` (no repeat, the one repeat was used, or Helm recorded no new revision) | Stop. Nothing to restore: the live objects are already the clean ones. The releases that passed stay clean; going on needs a new approval |
+| `check` says `the run ends here` (no repeat, the one repeat was used, or Helm recorded no new revision) | Stop. Nothing to restore: the live objects are already the clean ones. The releases that passed stay clean; going on needs a new approval, even if a new `before` would pass |
 | `check` says that the recorded revision names the removed node, that its values are not the approved ones or that its manifest or hooks differ | Stop; the run ends here. It compares the zone and the routes first, so no live object changed and both routes work. What Helm stored is wrong: never use that revision or an earlier one for a rollback, and going on needs a new approval |
 | `something else wrote`, or a release `moved since its upgrade` | Stop; the run ends here. Someone else, or a rollback, wrote to that release: find out what before anything else is written |
 | `check` fails twice on a route or on readiness | Stop. Look at the zone before anything else is written |
@@ -144,7 +181,8 @@ A new pod or ReplicaSet is a changed zone, whatever the reason and even when it 
 Its command for `ztd-edge` was written with `--reset-then-reuse-values`. On today's stored values that
 puts the removed node back (rendered with the chart on `main`: one pin; with the clean values: none, and
 no other difference). Replace it with the clean values that `end` wrote, after checking their hash, and keep the
-cutover's own chart commit and `--set` options:
+cutover's own chart commit and `--set` options. If the run ended before `ztd-edge` was accepted, `end` writes no file: use
+`values/ztd-edge.values.yaml`, the approved values with the same content, and never go back to the old option.
 
 ```bash
 helm --kube-context zerotrust-b -n ztd-m3-b upgrade ztd-edge deployment/helm/connector-gateway \

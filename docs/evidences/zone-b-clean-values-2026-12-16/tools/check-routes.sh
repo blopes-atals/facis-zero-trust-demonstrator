@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The two health checks run before the first release, after each one and at the end. Creates no object.
+# The two health checks run before and after each release, by check and repeat, and at the end. Creates no object.
 #   check-routes.sh <output dir>      KUBECONFIG must hold the contexts zerotrust-a and zerotrust-b
 # 1. A -> B: opens zone A's attested channel until every ingress pod of zone B has recorded one, with
 #    the same binding at both ends, mutual attestation and TLS 1.3.

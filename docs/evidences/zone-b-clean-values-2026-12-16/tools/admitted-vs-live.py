@@ -14,5 +14,5 @@ for k,o in a.items():
     if k not in l: print("  NOT LIVE",*k); n+=1; continue
     x,y=clean(l[k]),clean(o)
     for p in sorted(set(x)|set(y)):
-        if x.get(p)!=y.get(p): print("  %s/%s %s: %r -> %r"%(*k,p,x.get(p),y.get(p))); n+=1
+        if json.dumps(x.get(p))!=json.dumps(y.get(p)): print("  %s/%s %s: %r -> %r"%(*k,p,x.get(p),y.get(p))); n+=1
 print("  objects=%d generation and UID compared, differences=%d"%(len(a),n)); sys.exit(bool(n))

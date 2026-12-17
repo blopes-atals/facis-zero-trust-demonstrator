@@ -1,0 +1,18 @@
+$ python3 tools/test-values.py
+changed                                    rehearsed  recorded   computed   manifest
+nothing                                    PASS       PASS       PASS       PASS
+schema.dropOnUninstall: true -> 1          FAIL       FAIL       FAIL       FAIL
+schema.dropOnUninstall: true -> 1.0        FAIL       FAIL       FAIL       FAIL
+schema.dropOnUninstall: true -> "true"     FAIL       FAIL       FAIL       FAIL
+schema.keep: false -> 0                    FAIL       FAIL       FAIL       FAIL
+replicas: 1 -> true                        FAIL       FAIL       FAIL       FAIL
+replicas: 1 -> 1.0                         FAIL       FAIL       FAIL       FAIL
+replicas: 1 -> "1"                         FAIL       FAIL       FAIL       FAIL
+port: "1" -> 1                             FAIL       FAIL       FAIL       FAIL
+flag: "true" -> true                       FAIL       FAIL       FAIL       FAIL
+list[0]: 1 -> true                         FAIL       FAIL       FAIL       FAIL
+list[1]: true -> 1                         FAIL       FAIL       FAIL       FAIL
+a default, schema.jobs: 1 -> true          -          -          FAIL       -
+a default, debug: false -> 0               -          -          FAIL       -
+a date in a manifest -> the same as text   -          -          -          FAIL
+RESULT: PASS, 15 cases

@@ -68,7 +68,7 @@ Each line is one call of run.sh and its last verdict.
   run.sh upgrade ztd-resource -> exit 1: STOP: ztd-resource was already upgraded by this run: use 'check'
   run.sh upgrade ztd-participant -> exit 1: STOP: ztd-resource comes first
   run.sh repeat ztd-resource -> exit 1: STOP: run 'check ztd-resource' first: only it can allow the repeat
-  run.sh check ztd-resource -> exit 1: STOP: ztd-resource is 'failed'; the live objects are unchanged and nothing needs restoring; ADM-PROVIDER-DOWN alone: one 'repeat' is possible, with supervision
+  run.sh check ztd-resource -> exit 1: STOP: ztd-resource is 'failed'; the live objects are unchanged and nothing needs restoring; a failure of the admission provider, not of the release (ADM-PROVIDER-DOWN alone): one 'repeat' is possible, with supervision
   run.sh clean-revision ztd-resource 10 -> exit 1: STOP: ztd-resource: this run verified no revision of it
   run.sh repeat ztd-resource -> exit 0: PASS ztd-resource: revision 11
   run.sh upgrade ztd-participant -> exit 0: PASS ztd-participant: revision 7
@@ -76,7 +76,7 @@ Each line is one call of run.sh and its last verdict.
 # the repeat fails the same way: no second one
   run.sh before -> exit 0: PASS before: nothing was stored on the zone
   run.sh upgrade ztd-resource -> exit 1: STOP: ztd-resource: the upgrade failed; next: check ztd-resource
-  run.sh check ztd-resource -> exit 1: STOP: ztd-resource is 'failed'; the live objects are unchanged and nothing needs restoring; ADM-PROVIDER-DOWN alone: one 'repeat' is possible, with supervision
+  run.sh check ztd-resource -> exit 1: STOP: ztd-resource is 'failed'; the live objects are unchanged and nothing needs restoring; a failure of the admission provider, not of the release (ADM-PROVIDER-DOWN alone): one 'repeat' is possible, with supervision
   run.sh repeat ztd-resource -> exit 1: STOP: ztd-resource: the upgrade failed; next: check ztd-resource
   run.sh check ztd-resource -> exit 1: STOP: ztd-resource is 'failed'; the live objects are unchanged and nothing needs restoring; the one repeat of this run was used: the run ends here
   run.sh repeat ztd-resource -> exit 1: STOP: the one repeat of this run was used, for ztd-resource
@@ -84,7 +84,7 @@ Each line is one call of run.sh and its last verdict.
 # the one repeat was for another release
   run.sh before -> exit 0: PASS before: nothing was stored on the zone
   run.sh upgrade ztd-resource -> exit 1: STOP: ztd-resource: the upgrade failed; next: check ztd-resource
-  run.sh check ztd-resource -> exit 1: STOP: ztd-resource is 'failed'; the live objects are unchanged and nothing needs restoring; ADM-PROVIDER-DOWN alone: one 'repeat' is possible, with supervision
+  run.sh check ztd-resource -> exit 1: STOP: ztd-resource is 'failed'; the live objects are unchanged and nothing needs restoring; a failure of the admission provider, not of the release (ADM-PROVIDER-DOWN alone): one 'repeat' is possible, with supervision
   run.sh repeat ztd-resource -> exit 0: PASS ztd-resource: revision 11
   run.sh upgrade ztd-participant -> exit 1: STOP: ztd-participant: the upgrade failed; next: check ztd-participant
   run.sh check ztd-participant -> exit 1: STOP: ztd-participant is 'failed'; the live objects are unchanged and nothing needs restoring; the one repeat of this run was used: the run ends here
@@ -93,13 +93,13 @@ Each line is one call of run.sh and its last verdict.
 # the zone changes between the check and the repeat
   run.sh before -> exit 0: PASS before: nothing was stored on the zone
   run.sh upgrade ztd-resource -> exit 1: STOP: ztd-resource: the upgrade failed; next: check ztd-resource
-  run.sh check ztd-resource -> exit 1: STOP: ztd-resource is 'failed'; the live objects are unchanged and nothing needs restoring; ADM-PROVIDER-DOWN alone: one 'repeat' is possible, with supervision
+  run.sh check ztd-resource -> exit 1: STOP: ztd-resource is 'failed'; the live objects are unchanged and nothing needs restoring; a failure of the admission provider, not of the release (ADM-PROVIDER-DOWN alone): one 'repeat' is possible, with supervision
   run.sh repeat ztd-resource -> exit 1: STOP: the zone changed
   writes so far: 1
 # a route stops working between the check and the repeat, then works again
   run.sh before -> exit 0: PASS before: nothing was stored on the zone
   run.sh upgrade ztd-resource -> exit 1: STOP: ztd-resource: the upgrade failed; next: check ztd-resource
-  run.sh check ztd-resource -> exit 1: STOP: ztd-resource is 'failed'; the live objects are unchanged and nothing needs restoring; ADM-PROVIDER-DOWN alone: one 'repeat' is possible, with supervision
+  run.sh check ztd-resource -> exit 1: STOP: ztd-resource is 'failed'; the live objects are unchanged and nothing needs restoring; a failure of the admission provider, not of the release (ADM-PROVIDER-DOWN alone): one 'repeat' is possible, with supervision
   run.sh repeat ztd-resource -> exit 1: STOP: a route failed
   run.sh repeat ztd-resource -> exit 0: PASS ztd-resource: revision 11
   writes so far: 2
@@ -112,7 +112,7 @@ Each line is one call of run.sh and its last verdict.
 # the provider is not 2/2 at the repeat
   run.sh before -> exit 0: PASS before: nothing was stored on the zone
   run.sh upgrade ztd-resource -> exit 1: STOP: ztd-resource: the upgrade failed; next: check ztd-resource
-  run.sh check ztd-resource -> exit 1: STOP: ztd-resource is 'failed'; the live objects are unchanged and nothing needs restoring; ADM-PROVIDER-DOWN alone: one 'repeat' is possible, with supervision
+  run.sh check ztd-resource -> exit 1: STOP: ztd-resource is 'failed'; the live objects are unchanged and nothing needs restoring; a failure of the admission provider, not of the release (ADM-PROVIDER-DOWN alone): one 'repeat' is possible, with supervision
   run.sh repeat ztd-resource -> exit 1: STOP: admission provider 1/2
   writes so far: 1
 # a conflict alone
@@ -152,7 +152,7 @@ Each line is one call of run.sh and its last verdict.
 # ADM-PROVIDER-DOWN, then a repeat that Helm refuses without recording it: the run ends
   run.sh before -> exit 0: PASS before: nothing was stored on the zone
   run.sh upgrade ztd-resource -> exit 1: STOP: ztd-resource: the upgrade failed; next: check ztd-resource
-  run.sh check ztd-resource -> exit 1: STOP: ztd-resource is 'failed'; the live objects are unchanged and nothing needs restoring; ADM-PROVIDER-DOWN alone: one 'repeat' is possible, with supervision
+  run.sh check ztd-resource -> exit 1: STOP: ztd-resource is 'failed'; the live objects are unchanged and nothing needs restoring; a failure of the admission provider, not of the release (ADM-PROVIDER-DOWN alone): one 'repeat' is possible, with supervision
   run.sh repeat ztd-resource -> exit 1: STOP: ztd-resource: the upgrade failed; next: check ztd-resource
   run.sh check ztd-resource -> exit 1: STOP: ztd-resource: Helm recorded no new revision and nothing changed; nothing needs restoring; the run ends here
   run.sh repeat ztd-resource -> exit 1: STOP: the one repeat of this run was used, for ztd-resource
@@ -237,7 +237,7 @@ Each line is one call of run.sh and its last verdict.
   run.sh before -> exit 0: PASS before: nothing was stored on the zone
   run.sh upgrade ztd-resource -> exit 1: STOP: 'before' passed for another commit
   run.sh upgrade ztd-resource -> exit 1: STOP: 'before' passed more than an hour ago: run it again, with a new ZTD_WORK
-  run.sh upgrade ztd-resource -> exit 1: STOP: 'before' passed more than an hour ago: run it again, with a new ZTD_WORK
+  run.sh upgrade ztd-resource -> exit 1: STOP: 'before' passed in the future: the clock was moved. Run it again, with a new ZTD_WORK
   writes so far: 0
   run.sh upgrade ztd-resource -> exit 0: PASS ztd-resource: revision 10
   writes so far: 1
@@ -254,7 +254,7 @@ Each line is one call of run.sh and its last verdict.
 # the same during the warm-up of the repeat
   run.sh before -> exit 0: PASS before: nothing was stored on the zone
   run.sh upgrade ztd-resource -> exit 1: STOP: ztd-resource: the upgrade failed; next: check ztd-resource
-  run.sh check ztd-resource -> exit 1: STOP: ztd-resource is 'failed'; the live objects are unchanged and nothing needs restoring; ADM-PROVIDER-DOWN alone: one 'repeat' is possible, with supervision
+  run.sh check ztd-resource -> exit 1: STOP: ztd-resource is 'failed'; the live objects are unchanged and nothing needs restoring; a failure of the admission provider, not of the release (ADM-PROVIDER-DOWN alone): one 'repeat' is possible, with supervision
   run.sh repeat ztd-resource -> exit 1: STOP: ztd-resource is at revision 11, not 10: something else wrote
   writes so far: 1
 # the recorded revision has an older image and a live object changed too
@@ -272,6 +272,112 @@ Each line is one call of run.sh and its last verdict.
   ztd-edge.direct.values.yaml is written
 # HELM_KUBEAPISERVER is set, and a json.py lies in the current directory
   run.sh before -> exit 0: PASS before: nothing was stored on the zone
+# no watch of the pods: nothing starts
+  run.sh before -> exit 1: STOP: no watch of the pods on this cluster, by this commit: start 'watch' first, in a second terminal
+  writes so far: 0
+# a pod is born and gone between two steps: the snapshots are equal, the watch is not
+  run.sh before -> exit 0: PASS before: nothing was stored on the zone
+  run.sh upgrade ztd-resource -> exit 1: STOP: nothing more is written: see 'The watch of the pods'
+  watch: POD DELETED ghost g
+  snapshots: RESULT: PASS
+  writes so far: 0
+# the same during the warm-up
+  run.sh before -> exit 0: PASS before: nothing was stored on the zone
+  run.sh upgrade ztd-resource -> exit 1: STOP: nothing more is written: see 'The watch of the pods'
+  writes so far: 0
+# the same during the upgrade itself: the release is not accepted, nothing more is written
+  run.sh before -> exit 0: PASS before: nothing was stored on the zone
+  run.sh upgrade ztd-resource -> exit 1: STOP: nothing more is written: see 'The watch of the pods'
+  run.sh check ztd-resource -> exit 1: STOP: nothing more is written: see 'The watch of the pods'
+  run.sh upgrade ztd-participant -> exit 1: STOP: ztd-resource comes first
+  writes so far: 1
+# the watch is interrupted between two steps, then resumes with nothing missed
+  run.sh before -> exit 0: PASS before: nothing was stored on the zone
+  run.sh upgrade ztd-resource -> exit 1: STOP: nothing more is written: see 'The watch of the pods'
+  watch: INTERRUPTED: kubectl failed with exit 1
+  writes so far: 0
+  run.sh upgrade ztd-resource -> exit 0: PASS ztd-resource: revision 10
+  writes so far: 1
+# the watch is interrupted during the warm-up, a pod comes and goes meanwhile, then it resumes
+  run.sh before -> exit 0: PASS before: nothing was stored on the zone
+  run.sh upgrade ztd-resource -> exit 1: STOP: nothing more is written: see 'The watch of the pods'
+  writes so far: 0
+  run.sh upgrade ztd-resource -> exit 1: STOP: nothing more is written: see 'The watch of the pods'
+  watch: POD DELETED ghost g
+  writes so far: 0
+# the watch is interrupted during the upgrade, then resumes: 'check' accepts the release
+  run.sh before -> exit 0: PASS before: nothing was stored on the zone
+  run.sh upgrade ztd-resource -> exit 1: STOP: nothing more is written: see 'The watch of the pods'
+  run.sh upgrade ztd-participant -> exit 1: STOP: ztd-resource comes first
+  run.sh check ztd-resource -> exit 1: STOP: nothing more is written: see 'The watch of the pods'
+  run.sh check ztd-resource -> exit 0: PASS ztd-resource: revision 10
+  run.sh upgrade ztd-participant -> exit 0: PASS ztd-participant: revision 7
+  writes so far: 2
+# the watch is interrupted and the server no longer has what was missed: it cannot resume
+  run.sh before -> exit 0: PASS before: nothing was stored on the zone
+  watch: INTERRUPTED: the server no longer has the events since the last one seen
+  run.sh upgrade ztd-resource -> exit 1: STOP: nothing more is written: see 'The watch of the pods'
+  watch: STOP: the watch is lost: what happened meanwhile cannot be known
+  run.sh upgrade ztd-resource -> exit 1: STOP: nothing more is written: see 'The watch of the pods'
+  writes so far: 0
+# the watch is interrupted between the check and the repeat
+  run.sh before -> exit 0: PASS before: nothing was stored on the zone
+  run.sh upgrade ztd-resource -> exit 1: STOP: ztd-resource: the upgrade failed; next: check ztd-resource
+  run.sh check ztd-resource -> exit 1: STOP: ztd-resource is 'failed'; the live objects are unchanged and nothing needs restoring; a failure of the admission provider, not of the release (ADM-PROVIDER-DOWN alone): one 'repeat' is possible, with supervision
+  run.sh repeat ztd-resource -> exit 1: STOP: nothing more is written: see 'The watch of the pods'
+  writes so far: 1
+  run.sh repeat ztd-resource -> exit 0: PASS ztd-resource: revision 11
+  writes so far: 2
+# the watch is interrupted before 'end'
+  run.sh before -> exit 0: PASS before: nothing was stored on the zone
+  run.sh end -> exit 1: STOP: nothing more is written: see 'The watch of the pods'
+  run.sh end -> exit 0: PASS end: the clean revisions above are the rollback targets
+  watch: the watch ended
+# the admission provider has 2/2 replicas but one ready endpoint
+  run.sh before -> exit 1: STOP: admission provider: 1 ready endpoints, not 2
+  run.sh before -> exit 0: PASS before: nothing was stored on the zone
+  run.sh upgrade ztd-resource -> exit 1: STOP: admission provider: 1 ready endpoints, not 2
+  writes so far: 0
+# schema.dropOnUninstall is 1 instead of true in the rehearsed values
+  run.sh before -> exit 1: STOP: ztd-token-store: the rehearsed values are not the approved ones
+  writes so far: 0
+# schema.dropOnUninstall is 1 instead of true in the recorded values: the release is not accepted, and is no rollback target
+  run.sh before -> exit 0: PASS before: nothing was stored on the zone
+  run.sh upgrade ztd-token-store -> exit 1: STOP: ztd-token-store 13: its values are not the approved ones
+  run.sh check ztd-token-store -> exit 1: STOP: ztd-token-store 13: its values are not the approved ones
+  run.sh clean-revision ztd-token-store 13 -> exit 1: STOP: ztd-token-store: this run verified no revision of it
+  run.sh upgrade ztd-edge -> exit 1: STOP: ztd-token-store comes first
+# schema.dropOnUninstall is 1 instead of true in the computed values: the release is not accepted, and is no rollback target
+  run.sh before -> exit 0: PASS before: nothing was stored on the zone
+  run.sh upgrade ztd-token-store -> exit 1: STOP: ztd-token-store 13: its values are not the approved ones
+  run.sh check ztd-token-store -> exit 1: STOP: ztd-token-store 13: its values are not the approved ones
+  run.sh clean-revision ztd-token-store 13 -> exit 1: STOP: ztd-token-store: this run verified no revision of it
+  run.sh upgrade ztd-edge -> exit 1: STOP: ztd-token-store comes first
+# a verified revision whose values change type is no rollback target any more
+  run.sh before -> exit 0: PASS before: nothing was stored on the zone
+  run.sh clean-revision ztd-token-store 13 -> exit 0: ztd-token-store revision 13: clean
+  run.sh clean-revision ztd-token-store 13 -> exit 1: STOP: ztd-token-store 13: its values are not the approved ones
+# a pod is born and gone during the last route check of 'end'
+  run.sh before -> exit 0: PASS before: nothing was stored on the zone
+  run.sh end -> exit 1: STOP: nothing more is written: see 'The watch of the pods'
+  run.sh end -> exit 1: STOP: nothing more is written: see 'The watch of the pods'
+# the same during the route check after an upgrade: the release is not accepted
+  run.sh before -> exit 0: PASS before: nothing was stored on the zone
+  run.sh upgrade ztd-resource -> exit 1: STOP: nothing more is written: see 'The watch of the pods'
+  run.sh upgrade ztd-participant -> exit 1: STOP: ztd-resource comes first
+  writes so far: 1
+# the watch is started from an edited checkout, then by another commit
+  watch: STOP: the record was edited:  M docs/evidences/zone-b-clean-values-2026-12-16/tools/watch-pods.py
+  run.sh before -> exit 1: STOP: the record was edited:  M docs/evidences/zone-b-clean-values-2026-12-16/tools/watch-pods.py
+  watch: STOP: this checkout is not the approved commit
+  writes so far: 0
+# the watch is lost and its state deleted, then all of it
+  run.sh before -> exit 0: PASS before: nothing was stored on the zone
+  watch: STOP: 'before' ran already and the state of its watch is gone: the run ends here
+  run.sh upgrade ztd-resource -> exit 1: STOP: nothing more is written: see 'The watch of the pods'
+  watch: STOP: 'before' ran already and the state of its watch is gone: the run ends here
+  run.sh upgrade ztd-resource -> exit 1: STOP: no watch of the pods on this cluster, by this commit: start 'watch' first, in a second terminal
+  writes so far: 0
 # run.sh alone gets TERM while Helm is upgrading
   run.sh before -> exit 0: PASS before: nothing was stored on the zone
   run.sh check ztd-resource -> exit 1: STOP: another step is running, or one was killed: see 'When something fails' before removing <work>/lock

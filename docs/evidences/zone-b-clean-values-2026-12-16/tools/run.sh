@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # The redeploy, one step per call. Stops at the first failed check; every step appends to $ZTD_WORK/run.log.
+#   run.sh watch               reads only, in a second terminal, from before 'before' until 'end': no pod may be born
+#                              or go. No step writes or accepts a release without it. Started again, it resumes
 #   run.sh before              routes, revisions, hooks, archive, snapshot, rehearsal of the six; stores nothing
 #   run.sh upgrade <release>   checks, warm-up, THE UPGRADE, checks; once per release
 #   run.sh check <release>     reads only: after a STOP, what state is the release in? Finishes its checks if it is good
@@ -18,7 +20,11 @@ set -euo pipefail
 umask 077
 # Helm obeys these over --kube-context; kubectl, which checks the cluster, does not.
 unset "${!HELM_KUBE@}"
-usage() { sed -n 2,16p "$0" >&2; exit 2; }
+# Python would load modules from the directories in it, the current one included.
+unset PYTHONPATH
+# How long one segment of the watch lasts
+watch_seconds=30
+usage() { sed -n 2,18p "$0" >&2; exit 2; }
 stop() { echo "STOP: $*" >&2; exit 1; }
 here=$(cd "$(dirname "$0")/.." && pwd)
 context=${ZTD_CONTEXT:?} approved=${ZTD_APPROVED_COMMIT:?} packages=${ZTD_PACKAGES:?} work=${ZTD_WORK:?}
@@ -28,15 +34,17 @@ releases="ztd-resource ztd-participant ztd-connector ztd-guard ztd-token-store z
 h() { helm --kube-context "$context" -n ztd-m3-b "$@"; }
 k() { kubectl --context "$context" -n ztd-m3-b "$@"; }
 
+# $1: the name of its working file, because the watch checks them too
 inputs() {
+  files=$work/${1:-approved-files}
   [ "$(git -C "$here" rev-parse HEAD)" = "$approved" ] || stop "this checkout is not the approved commit"
   dirty=$(git -C "$here" status --porcelain --ignored -- "$here") || stop "git status failed"
   [ -z "$dirty" ] || stop "the record was edited: $dirty"
   # Also against files git was told not to look at.
-  git -C "$here" ls-tree -r HEAD -- . > "$work/approved-files" || stop "git ls-tree failed"
+  git -C "$here" ls-tree -r HEAD -- . > "$files" || stop "git ls-tree failed"
   while read -r _ _ blob path; do
     [ "$(git -C "$here" hash-object -- "$path")" = "$blob" ] || stop "$path is not the approved file"
-  done < "$work/approved-files"
+  done < "$files"
   (cd "$packages" && shasum -a 256 -c "$here/packages.sha256") || stop "a package is not the approved one"
 }
 
@@ -66,6 +74,10 @@ provider() {
   ready=$(kubectl --context "$context" -n gatekeeper-system get deploy ztd-admission-provider \
     -o jsonpath='{.status.readyReplicas}/{.spec.replicas}') || stop "cannot read the admission provider"
   [ "$ready" = 2/2 ] || stop "admission provider $ready"
+  ready=$(kubectl --context "$context" -n gatekeeper-system get endpointslices.discovery.k8s.io \
+    -l kubernetes.io/service-name=ztd-admission-provider -o json |
+    jq '[.items[].endpoints[]? | select(.conditions.ready) | .targetRef.uid] | unique | length') || stop "cannot read the provider's endpoints"
+  [ "$ready" = 2 ] || stop "admission provider: $ready ready endpoints, not 2"
 }
 
 routes() {
@@ -92,15 +104,15 @@ revision() { h status "$1" -o json | jq -er .version; }
 clean() {
   dir=$work/revisions/$1-$2
   mkdir -p "$dir"
-  h get values "$1" --revision "$2" -o yaml > "$dir/values.yaml" || stop "$1 $2: cannot read the values"
-  h get values "$1" --revision "$2" --all -o yaml > "$dir/computed.yaml" || stop "$1 $2: cannot read the computed values"
+  h get values "$1" --revision "$2" -o json > "$dir/values.json" || stop "$1 $2: cannot read the values"
+  h get values "$1" --revision "$2" --all -o json > "$dir/computed.json" || stop "$1 $2: cannot read the computed values"
   h get manifest "$1" --revision "$2" > "$dir/manifest.yaml" || stop "$1 $2: cannot read the manifest"
   h get hooks "$1" --revision "$2" > "$dir/hooks.yaml" || stop "$1 $2: cannot read the hooks"
-  for f in values computed manifest; do [ -s "$dir/$f.yaml" ] || stop "$1 $2: $f is empty"; done
+  for f in values.json computed.json manifest.yaml; do [ -s "$dir/$f" ] || stop "$1 $2: $f is empty"; done
   if [ "$1" = ztd-token-store ]; then grep -q ztd-token-store-migrate "$dir/hooks.yaml" || stop "$1 $2: no migration hook"; fi
-  if grep -l rspf6 "$dir"/*.yaml; then stop "$1 $2 names the removed node"; fi
+  if grep -l rspf6 "$dir"/*.yaml "$dir"/*.json; then stop "$1 $2 names the removed node"; fi
   python3 "$here/tools/check-values.py" "$work/warm/$1.helm.json" "$here/values/$1.values.yaml" \
-    "$dir/values.yaml" "$dir/computed.yaml" || stop "$1 $2: its values are not the approved ones"
+    "$dir/values.json" "$dir/computed.json" || stop "$1 $2: its values are not the approved ones"
   for f in manifest hooks; do
     python3 "$here/tools/compare.py" "$work/warm/$1.$f.yaml" -- "$dir/$f.yaml" > "$dir/$f.diff" || stop "$1 $2: comparison failed"
     grep -q 'differences=0$' "$dir/$f.diff" || { cat "$dir/$f.diff"; stop "$1 $2: the recorded $f differ from the rehearsed"; }
@@ -125,6 +137,7 @@ rehearse() {
     fi
   done
   cat "$work/rehearse.out"
+  python3 "$here/tools/check-values.py" "$work/$3/$1.helm.json" "$here/values/$1.values.yaml" || stop "$1: the rehearsed values are not the approved ones"
 }
 
 only_provider_down() { python3 "$here/tools/only-provider-down.py" < "$1"; }
@@ -141,11 +154,18 @@ snapshot() {
   ZTD_CONTEXT=$context "$here/tools/snapshot.sh" > "$work/snapshot-$1.jsonl" || stop "snapshot $1 failed"
 }
 
+# Does the watch prove that no pod was born or gone? `wait`: up to this moment. `now`: up to a minute ago at worst.
+watched() {
+  [ "$(cat "$work/watch/cluster" 2> /dev/null)" = "$id $approved" ] || stop "no watch of the pods on this cluster, by this commit: start 'watch' first, in a second terminal"
+  python3 "$here/tools/watch-pods.py" gate "$work/watch" "$1" ${hooks_ran:+"$hooks_ran"} || stop "nothing more is written: see 'The watch of the pods'"
+}
+
 unchanged() {
-  snapshot "$1"
   hooks_ran=
   if [ "$production" = no ] && [ -e "$work/started-ztd-token-store" ]; then hooks_ran=--hooks-ran; fi
+  snapshot "$1"
   python3 "$here/tools/compare-snapshots.py" ${hooks_ran:+"$hooks_ran"} "$work/snapshot-before.jsonl" "$work/snapshot-$1.jsonl" || stop "the zone changed"
+  watched wait
 }
 
 # The token store's hooks, read only: the four known ones, with the serving image, and the live schema
@@ -169,7 +189,8 @@ schema_current() {
 
 before() {
   [ ! -e "$work/stored" ] || stop "$work was used already; take a new directory"
-  tools; inputs; cluster; provider; statuses; routes before
+  hooks_ran=
+  tools; inputs; cluster; watched wait; provider; statuses; routes before
   mkdir -p "$work/archive" "$work/stored"
   echo "$id" > "$work/cluster"
   for r in $releases; do
@@ -188,6 +209,8 @@ before() {
     [ "$now" = "9 6 6 4 12 6" ] || stop "revisions $now, approved for 9 6 6 4 12 6"
   fi
   snapshot before
+  [ "$(jq -r 'select(.kind == "Pod") | .uid' "$work/snapshot-before.jsonl" | sort)" = "$(jq -r 'keys[]' "$work/watch/baseline.json" | sort)" ] ||
+    stop "the watch did not begin with the pods of the first snapshot"
   for r in $releases; do rehearse "$r" 1 rehearsal; done
   (cd "$work" && shasum -a 256 archive/*.json rehearsal/*.objects.json > recovery.sha256) || stop "cannot hash the recovery"
   unchanged rehearsed
@@ -225,7 +248,8 @@ upgrade() {
   # ztd-resource is the first: nothing has been written yet, so a new 'before' is always possible.
   if [ "$1" = ztd-resource ]; then
     age=$(($(date +%s) - passed))
-    [ "$age" -ge 0 ] && [ "$age" -le 3600 ] || stop "'before' passed more than an hour ago: run it again, with a new ZTD_WORK"
+    [ "$age" -ge 0 ] || stop "'before' passed in the future: the clock was moved. Run it again, with a new ZTD_WORK"
+    [ "$age" -le 3600 ] || stop "'before' passed more than an hour ago: run it again, with a new ZTD_WORK"
   fi
   provider; statuses; at_expected "$1"
   routes "$1-ready"
@@ -260,6 +284,7 @@ write() {
   if [ "${2:-}" = repeat ]; then statuses "$r"; else statuses; fi
   at_expected "$r"
   inputs
+  watched now
   echo "$(date -u +%FT%TZ) UPGRADE $r from revision $(cat "$work/expected-$r") ${hooks[*]:-}"
   if [ "${2:-}" = repeat ]; then echo "$r" > "$work/repeated"; fi
   echo $(($(cat "$work/expected-$r") + 1)) > "$work/expected-$r"
@@ -279,6 +304,7 @@ finish() {
   unchanged "$1"
   routes "$1"
   clean "$1" "$new"
+  watched wait
   echo "$new" > "$work/done-$1"
   echo "PASS $1: revision $new"
 }
@@ -302,7 +328,7 @@ check() {
       why="the one repeat of this run was used: the run ends here"
     else
       touch "$work/repeatable-$1"
-      why="ADM-PROVIDER-DOWN alone: one 'repeat' is possible, with supervision"
+      why="a failure of the admission provider, not of the release (ADM-PROVIDER-DOWN alone): one 'repeat' is possible, with supervision"
     fi
   fi
   stop "$1 is '$now'; the live objects are unchanged and nothing needs restoring; $why"
@@ -328,15 +354,29 @@ end() {
     [ "$at" = "$(cat "$work/done-$r")" ] || moved="$moved $r"
     clean "$r" "$(cat "$work/done-$r")"
   done
-  cp "$work/revisions/ztd-edge-$(cat "$work/done-ztd-edge")/values.yaml" "$work/ztd-edge.direct.values.yaml" || stop "cannot write the values of the entry"
+  cp "$work/revisions/ztd-edge-$(cat "$work/done-ztd-edge")/values.json" "$work/ztd-edge.direct.values.yaml" || stop "cannot write the values of the entry"
   (cd "$work" && shasum -a 256 ztd-edge.direct.values.yaml) || stop "cannot hash the values of the entry"
   [ -z "$moved" ] || stop "moved since their upgrade:$moved"
   unchanged end
   routes end
+  watched wait
+  touch "$work/watch/stop"
   echo "PASS end: the clean revisions above are the rollback targets"
 }
 
+# Not a step: it runs beside them, writes nothing to run.log and has its own lock.
+watch() {
+  cluster
+  mkdir -p "$work/watch"
+  inputs watch/approved-files
+  if [ -e "$work/watch/cluster" ]; then [ "$id $approved" = "$(cat "$work/watch/cluster")" ] || stop "this watch began on another cluster, or with another commit"; fi
+  [ -e "$work/watch/state.json" ] || [ ! -e "$work/stored" ] || stop "'before' ran already and the state of its watch is gone: the run ends here"
+  echo "$id $approved" > "$work/watch/cluster"
+  exec python3 "$here/tools/watch-pods.py" run "$work/watch" "$context" "$watch_seconds"
+}
+
 case "${1:-}:$#" in
+  watch:1) step=(watch) ;;
   before:1 | end:1) step=("$1") ;;
   upgrade:2 | repeat:2 | check:2) step=("$1" "$2") ;;
   clean-revision:3) step=(clean_revision "$2" "$3") ;;
@@ -349,11 +389,14 @@ if git -C "$work" rev-parse --is-inside-work-tree > /dev/null 2>&1; then
   stop "ZTD_WORK is inside a repository"
 fi
 chmod 700 "$work"
+if [ "$1" = watch ]; then watch; fi
 mkdir "$work/lock" 2> /dev/null || stop "another step is running, or one was killed: see 'When something fails' before removing $work/lock"
 # No trap: a killed step must leave its lock, because Helm may still be running. `|| rc=` would turn off `set -e`
 # inside the step.
 set +e
 { set -e; echo "== $(date -u +%FT%TZ) $*"; "${step[@]}"; } 2>&1 | tee -a "$work/run.log"
 rc=$?
+refused=$(grep -c 'ADM-PROVIDER-DOWN: ' "$work/run.log")
+[ "$refused" = 0 ] || echo "the admission provider did not answer: $refused lines in run.log so far, to be reported with the result" | tee -a "$work/run.log"
 rmdir "$work/lock" 2> /dev/null
 exit $rc
