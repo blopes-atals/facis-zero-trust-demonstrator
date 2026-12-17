@@ -1,0 +1,19 @@
+# on the run's output directory (.dev/proofs-zt-70/verify), run id proofs-20261217-zt-70-fresh
+=== RUN   TestFeatures
+--- PASS: TestFeatures (1.95s)
+PASS
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/bdd	1.972s
+bdd-zt-070 passed
+gateway record: .dev/proofs-zt-70/verify
+tamper record: .dev/proofs-zt-70/verify/train-tamper
+test logs: bundles/bdd/evidence/bdd-zt-070/kind-records/proofs-20261217-zt-70-fresh/internal_atls.jsonl
+
+# on the copies committed here, run id proofs-20261217-zt-70-committed
+=== RUN   TestFeatures
+--- PASS: TestFeatures (1.79s)
+PASS
+ok  	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/bdd	1.809s
+bdd-zt-070 passed
+gateway record: docs/evidences/proofs-2026-12-17/zt-70/kind
+tamper record: docs/evidences/proofs-2026-12-17/zt-70/kind/train-tamper
+test logs: bundles/bdd/evidence/bdd-zt-070/kind-records/proofs-20261217-zt-70-committed/internal_atls.jsonl

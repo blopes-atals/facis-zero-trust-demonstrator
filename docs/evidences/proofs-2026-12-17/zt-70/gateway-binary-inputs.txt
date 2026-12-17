@@ -55,3 +55,18 @@ internal/trainresolve/trainresolve.go
  14 files changed, 2021 insertions(+), 53 deletions(-)
 # packages of the dependency list (all modules, with versions) at 8717bea6 and not at the candidate, or the reverse:
 > github.com/eclipse-xfsc/facis-zero-trust-demonstrator/internal/trainresolve github.com/eclipse-xfsc/facis-zero-trust-demonstrator@
+
+# The commit of the two-zone run of 17 December, 61485d7c2, against the candidate f473707a6
+# file list of the gateway binary (same go list command) at 61485d7c2 against the candidate's: identical
+# dependency package list with versions at 61485d7c2 against the candidate's: identical
+# git diff --stat f473707a6 61485d7c2 -- internal cmd deployment scripts go.mod go.sum
+ internal/atls/hostile_peer_test.go | 231 +++++++++++++++++++++++++++++++++++++
+ 1 file changed, 231 insertions(+)
+# go version -m /atls-gateway (copied out of the image the run built, sha256:9483b53a7597690d3ee9c999592a92bf9ff8d9bddc32c335848b9f85d726bf90)
+go1.27.3
+	path	github.com/eclipse-xfsc/facis-zero-trust-demonstrator/cmd/connector-gateway
+	build	-tags=nodefaults,grpc
+	build	-trimpath=true
+	build	CGO_ENABLED=0
+	build	GOARCH=amd64
+	build	GOOS=linux

@@ -1,0 +1,7 @@
+zone a -> zone b, baseline published: 200 accepted-fae692773f7b
+zone b -> zone a, baseline published: 200 control-29cdce85e4f4
+zone b published set after the tamper: ["fd74c4905b73867a203d36139489b67e741f19fa9db042c0676b9dbdfc3d56bc"]
+zone a -> zone b, tampered value published: 000 command terminated with exit code 56
+zone b -> zone a, zone B's value tampered: 000 command terminated with exit code 56
+zone b published set after the restore: ["bd01a285e5fc9e80ceedf2682105e9afe436d28ec86e902299ccfabb9d435bb6"]
+zone a -> zone b, baseline restored: 200 restored-d30a8e253802

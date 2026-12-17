@@ -1,0 +1,13 @@
+{"ts": 1797505645.5814035, "method": "GET", "path": "/actuator/health", "status": 200, "body": null}
+{"ts": 1797505655.5838711, "method": "GET", "path": "/actuator/health", "status": 200, "body": null}
+{"ts": 1797505665.5813644, "method": "GET", "path": "/actuator/health", "status": 200, "body": null}
+{"ts": 1797505668.507279, "method": "POST", "path": "/tcr/v1/resolve", "status": 200, "body": {"issuer": "spiffe://zone-b/gateway", "trustSchemePointers": ["zone-b"]}}
+{"ts": 1797505673.188024, "method": "POST", "path": "/tcr/v1/resolve", "status": 200, "body": {"issuer": "spiffe://zone-b/gateway", "trustSchemePointers": ["zone-b"]}}
+{"ts": 1797505675.5814073, "method": "GET", "path": "/actuator/health", "status": 200, "body": null}
+{"ts": 1797505685.5817788, "method": "GET", "path": "/actuator/health", "status": 200, "body": null}
+{"ts": 1797505690.0258975, "method": "POST", "path": "/tcr/v1/resolve", "status": 200, "body": {"issuer": "spiffe://zone-b/gateway", "trustSchemePointers": ["zone-b"]}}
+{"ts": 1797505694.9931993, "method": "POST", "path": "/tcr/v1/resolve", "status": 200, "body": {"issuer": "spiffe://zone-b/gateway", "trustSchemePointers": ["zone-b"]}}
+{"ts": 1797505695.5807269, "method": "GET", "path": "/actuator/health", "status": 200, "body": null}
+{"ts": 1797505705.5825644, "method": "GET", "path": "/actuator/health", "status": 200, "body": null}
+{"ts": 1797505712.303273, "method": "POST", "path": "/tcr/v1/resolve", "status": 200, "body": {"issuer": "spiffe://zone-b/gateway", "trustSchemePointers": ["zone-b"]}}
+{"ts": 1797505715.5830638, "method": "GET", "path": "/actuator/health", "status": 200, "body": null}
