@@ -89,7 +89,7 @@ then ran its checks and rehearsals on the zone ([`before.txt`](records/before.tx
 since then `before` also needs the watch of the pods and two ready endpoints of the provider, checks the types of the
 rehearsed values, records its commit and time, and ignores variables that redirect Helm or Python. This version never ran
 on the zone; the deploy starts with it. The
-`upgrade`, `check`, `repeat` and `end` steps were tried only against simulated `helm` and `kubectl`
+`upgrade`, `check`, `repeat`, `end` and `intact` steps were tried only against simulated `helm` and `kubectl`
 ([`simulated-run.txt`](records/simulated-run.txt)). What a snapshot comparison
 accepts and refuses is tested by [`test-snapshots.py`](tools/test-snapshots.py), which needs no cluster
 ([`snapshot-tests.txt`](records/snapshot-tests.txt)): a new UID of the schema ServiceAccount alone is a FAIL.

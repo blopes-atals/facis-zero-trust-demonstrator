@@ -2,6 +2,7 @@
 # The redeploy, one step per call. Stops at the first failed check; every step appends to $ZTD_WORK/run.log.
 #   run.sh watch               reads only, in a second terminal, from before 'before' until 'end': no pod may be born
 #                              or go. No step writes or accepts a release without it. Started again, it resumes
+#   run.sh intact              reads only: did the watch miss nothing, and was no pod born or gone? For after a STOP
 #   run.sh before              routes, revisions, hooks, archive, snapshot, rehearsal of the six; stores nothing
 #   run.sh upgrade <release>   checks, warm-up, THE UPGRADE, checks; once per release
 #   run.sh check <release>     reads only: after a STOP, what state is the release in? Finishes its checks if it is good
@@ -24,7 +25,7 @@ unset "${!HELM_KUBE@}"
 unset PYTHONPATH
 # How long one segment of the watch lasts
 watch_seconds=10
-usage() { sed -n 2,18p "$0" >&2; exit 2; }
+usage() { sed -n 2,19p "$0" >&2; exit 2; }
 stop() { echo "STOP: $*" >&2; exit 1; }
 here=$(cd "$(dirname "$0")/.." && pwd)
 context=${ZTD_CONTEXT:?} approved=${ZTD_APPROVED_COMMIT:?} packages=${ZTD_PACKAGES:?} work=${ZTD_WORK:?}
@@ -164,11 +165,14 @@ watched() {
 }
 
 unchanged() {
-  hooks_ran=
+  hooks_ran='' same=yes
   if [ "$production" = no ] && [ -e "$work/started-ztd-token-store" ]; then hooks_ran=--hooks-ran; fi
   snapshot "$1"
-  python3 "$here/tools/compare-snapshots.py" ${hooks_ran:+"$hooks_ran"} "$work/snapshot-before.jsonl" "$work/snapshot-$1.jsonl" || stop "the zone changed"
+  python3 "$here/tools/compare-snapshots.py" ${hooks_ran:+"$hooks_ran"} "$work/snapshot-before.jsonl" "$work/snapshot-$1.jsonl" || same=no
+  [ "$same" = yes ] || echo "the zone is not what it was in the first snapshot"
+  # Also then: whether a new run may begin depends on the watch being intact.
   watched
+  [ "$same" = yes ] || stop "the zone changed; the watch of the pods is intact"
 }
 
 # The token store's hooks, read only: the four known ones, with the serving image, and the live schema
@@ -373,6 +377,13 @@ end() {
   echo "PASS end: the clean revisions above are the rollback targets"
 }
 
+# The question to ask before a new run: a lost watch says so here, whatever else happened.
+intact() {
+  hooks_ran=
+  inputs; cluster; fresh; watched
+  echo "PASS intact: the server confirms the watch, and no pod was born or gone"
+}
+
 # Not a step: it runs beside them, writes nothing to run.log and has its own lock.
 watch() {
   cluster
@@ -386,7 +397,7 @@ watch() {
 
 case "${1:-}:$#" in
   watch:1) step=(watch) ;;
-  before:1 | end:1) step=("$1") ;;
+  before:1 | end:1 | intact:1) step=("$1") ;;
   upgrade:2 | repeat:2 | check:2) step=("$1" "$2") ;;
   clean-revision:3) step=(clean_revision "$2" "$3") ;;
   *) usage ;;

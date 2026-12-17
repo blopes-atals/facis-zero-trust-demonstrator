@@ -19,7 +19,7 @@ segments closed in time, with a bookmark of an older version     the watch of th
 the same when only the number of digits tells them apart         the watch of the pods is not confirmed: no bookmark from the server since the question
 segments with another event, but no bookmark                     the watch of the pods is not confirmed: no bookmark from the server since the question
 no bookmark in one segment, one in the next                      PASS
-a pod is born and gone in segments without a bookmark            a pod was born or gone since the watch began: ADDED new-1, DELETED new-1
+a pod is born and gone in segments without a bookmark            the watch of the pods is not confirmed: no bookmark from the server since the question; a pod was also born or gone: ADDED new-1, DELETED new-1
 the watch runs                                                   PASS
    frozen right after that proof, asked again                    the watch of the pods is not confirmed: no bookmark from the server since the question
 the server does not answer the question                          the watch of the pods is not confirmed: the server did not give its present version
@@ -39,6 +39,27 @@ the events are no longer there: http-gone                        the watch of th
 the events are no longer there: http-410                         the watch of the pods is lost: the server no longer has the events since the last one seen
    started again                                                 STOP: the watch is lost: what happened meanwhile cannot be known
    and asked again                                               the watch of the pods is lost: the server no longer has the events since the last one seen
+410 when it is opened, and the timer                             the watch of the pods is lost: the server no longer has the events since the last one seen
+   started again                                                 STOP: the watch is lost: what happened meanwhile cannot be known
+410 in the stream, and the timer                                 the watch of the pods is lost: the server no longer has the events since the last one seen
+   started again                                                 STOP: the watch is lost: what happened meanwhile cannot be known
+a pod, then 410 in the same stream                               the watch of the pods is lost: the server no longer has the events since the last one seen; a pod was also born or gone: ADDED new-1, DELETED new-1
+   started again                                                 STOP: the watch is lost: what happened meanwhile cannot be known
+410, then a pod in the same stream                               the watch of the pods is lost: the server no longer has the events since the last one seen
+   started again                                                 STOP: the watch is lost: what happened meanwhile cannot be known
+a pod, then 410 when the next one is opened                      the watch of the pods is lost: the server no longer has the events since the last one seen; a pod was also born or gone: ADDED new-1, DELETED new-1
+   started again                                                 STOP: the watch is lost: what happened meanwhile cannot be known
+a pod, then 410 when it is opened, and the timer                 the watch of the pods is lost: the server no longer has the events since the last one seen; a pod was also born or gone: ADDED new-1, DELETED new-1
+   started again                                                 STOP: the watch is lost: what happened meanwhile cannot be known
+a pod, 410 printed and the timer, one segment                    the watch of the pods is lost: the server no longer has the events since the last one seen; a pod was also born or gone: ADDED new-1, DELETED new-1
+   started again                                                 STOP: the watch is lost: what happened meanwhile cannot be known
+a pod, 410 in the stream and the timer, one segment              the watch of the pods is lost: the server no longer has the events since the last one seen; a pod was also born or gone: ADDED new-1, DELETED new-1
+   started again                                                 STOP: the watch is lost: what happened meanwhile cannot be known
+a version that is no number, then 410                            the watch of the pods is lost: the server no longer has the events since the last one seen
+   started again                                                 STOP: the watch is lost: what happened meanwhile cannot be known
+http-410+hang, and the watch is stopped by hand                  the watch of the pods is lost: the server no longer has the events since the last one seen
+410+hang, and the watch is stopped by hand                       the watch of the pods is lost: the server no longer has the events since the last one seen
+a pod, then the watch is killed: both are said                   the watch of the pods is interrupted: it does not run; a pod was also born or gone: ADDED new-1, DELETED new-1
 the watch is killed                                              the watch of the pods is interrupted: it does not run
 the watch is stopped by hand                                     the watch of the pods is interrupted: the watch was stopped by hand
 its terminal is closed                                           the watch of the pods is interrupted: the watch was stopped by hand

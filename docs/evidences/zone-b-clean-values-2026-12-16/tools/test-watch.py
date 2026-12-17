@@ -36,9 +36,19 @@ for name in (str(n), "all"):
 if does == "stall": time.sleep(60)
 if does == "early": sys.exit()
 if does == "exit": sys.exit("Unable to connect to pod-address")
+def gone(end="\n"): print(json.dumps({"type": "ERROR", "object": {"kind": "Status", "code": 410}}), end=end, flush=True)
+HTTP_410 = "Error from server (Expired): too old resource version: 1 (538)"
+# A 410 that meets something else: the timer (the stand-in hangs until it is killed), a pod, a version that is no number
+if does == "http-410+hang": print(HTTP_410, file=sys.stderr, flush=True); time.sleep(60)
+if does == "410+hang": gone(end=""); time.sleep(60)
+if does == "pod+410": born_and_gone("other"); gone(); sys.exit()
+if does == "410+pod": gone(); born_and_gone("other"); sys.exit()
+if does == "pod+http-410+hang": born_and_gone("other"); print(HTTP_410, file=sys.stderr, flush=True); time.sleep(60)
+if does == "pod+410+hang": born_and_gone("other"); gone(end=""); time.sleep(60)
+if does == "word+410": send("BOOKMARK", at="word"); gone(); sys.exit()
 if does in ("410", "500"): print(json.dumps({"type": "ERROR", "object": {"kind": "Status", "code": int(does)}}), flush=True); sys.exit()
 # What kubectl 1.37 prints when the answer to the request itself is HTTP 410, and for another error that quotes one
-if does == "http-expired": sys.exit("Error from server (Expired): too old resource version: 1 (538)")
+if does == "http-expired": sys.exit(HTTP_410)
 if does == "http-gone": sys.exit("Error from server (Gone): too old resource version: 1 (538)")
 if does == "http-410": sys.exit("Error from server: the server responded with the status code 410 but did not return more information")
 if does == "http-500": sys.exit('Error from server (InternalError): an error on the server ("(Expired) boom") has prevented the request from succeeding')
@@ -98,6 +108,7 @@ class Watch:
 wrong = 0
 DEAD = "the watch of the pods is interrupted: "
 LOST = "the watch of the pods is lost: the server no longer has the events since the last one seen"
+ALSO = "; a pod was also born or gone: ADDED new-1, DELETED new-1"
 SILENT = "the watch of the pods is not confirmed: no bookmark from the server since the question"
 ENDS = {"early", "exit", "410", "500", "stall", "http-expired", "http-gone", "http-410", "http-500"}
 NEW = "a pod was born or gone since the watch began: ADDED new-1, DELETED new-1"
@@ -152,7 +163,7 @@ case("segments closed in time, with a bookmark of an older version", SILENT, _al
 case("the same when only the number of digits tells them apart", SILENT, _all="999", count="")
 case("segments with another event, but no bookmark", SILENT, _all="busy")
 case("no bookmark in one segment, one in the next", "PASS", _3="silent")
-case("a pod is born and gone in segments without a bookmark", NEW, _all="silent", _2="pod")
+case("a pod is born and gone in segments without a bookmark", SILENT + ALSO, _all="silent", _2="pod")
 with tempfile.TemporaryDirectory() as folder:
     w = Watch(folder).start().asked(2)
     row("the watch runs", w.gate(), "PASS")
@@ -189,6 +200,33 @@ for form in ("410", "http-expired", "http-gone", "http-410"):
         w.start().ended()
         row("   started again", w.out.strip(), "STOP: the watch is lost: what happened meanwhile cannot be known")
         row("   and asked again", w.gate(), LOST)
+# A 410 wins over whatever it meets, in every order: the watch is lost, the gate says so first, and it never resumes.
+for name, also, serves in (("410 when it is opened, and the timer", "", dict(_2="http-410+hang")),
+                           ("410 in the stream, and the timer", "", dict(_2="410+hang")),
+                           ("a pod, then 410 in the same stream", ALSO, dict(_2="pod+410")),
+                           ("410, then a pod in the same stream", "", dict(_2="410+pod")),
+                           ("a pod, then 410 when the next one is opened", ALSO, dict(_2="pod", _3="http-expired")),
+                           ("a pod, then 410 when it is opened, and the timer", ALSO, dict(_2="pod", _3="http-410+hang")),
+                           ("a pod, 410 printed and the timer, one segment", ALSO, dict(_2="pod+http-410+hang")),
+                           ("a pod, 410 in the stream and the timer, one segment", ALSO, dict(_2="pod+410+hang")),
+                           ("a version that is no number, then 410", "", dict(_2="word+410"))):
+    with tempfile.TemporaryDirectory() as folder:
+        w = Watch(folder, **serves).start().ended()
+        row(name, w.gate(), LOST + also)
+        w.start().ended()
+        row("   started again", w.out.strip().split("\n")[-1], "STOP: the watch is lost: what happened meanwhile cannot be known")
+for does in ("http-410+hang", "410+hang"):
+    with tempfile.TemporaryDirectory() as folder:
+        w = Watch(folder, _2=does).start().asked(2)
+        time.sleep(0.5)
+        w.run.send_signal(signal.SIGTERM)
+        w.ended()
+        row("%s, and the watch is stopped by hand" % does, w.gate(), LOST)
+with tempfile.TemporaryDirectory() as folder:
+    w = Watch(folder, _2="exit", _3="pod").start().ended().start().asked(4)
+    w.run.kill()
+    w.run.wait()
+    row("a pod, then the watch is killed: both are said", w.gate(resumed=1), DEAD + "it does not run" + ALSO)
 for name, number, want in (("the watch is killed", signal.SIGKILL, DEAD + "it does not run"),
                            ("the watch is stopped by hand", signal.SIGINT, DEAD + "the watch was stopped by hand"),
                            ("its terminal is closed", signal.SIGHUP, DEAD + "the watch was stopped by hand")):

@@ -47,7 +47,7 @@ Each line is one call of run.sh and its last verdict.
   run.sh check ztd-resource -> exit 1: STOP: ztd-resource was not upgraded by this run: nothing was written for it
   writes so far: 0
 # 'before' fails at its last comparison
-  run.sh before -> exit 1: STOP: the zone changed
+  run.sh before -> exit 1: STOP: the zone changed; the watch of the pods is intact
   run.sh upgrade ztd-resource -> exit 1: STOP: 'before' has not passed in <work>
   writes so far: 0
 # the archive is not complete
@@ -56,7 +56,7 @@ Each line is one call of run.sh and its last verdict.
 # the zone changes between two steps
   run.sh before -> exit 0: PASS before: nothing was stored on the zone
   run.sh upgrade ztd-resource -> exit 0: PASS ztd-resource: revision 10
-  run.sh upgrade ztd-participant -> exit 1: STOP: the zone changed
+  run.sh upgrade ztd-participant -> exit 1: STOP: the zone changed; the watch of the pods is intact
   writes so far: 1
 # the revision moves between two steps
   run.sh before -> exit 0: PASS before: nothing was stored on the zone
@@ -94,7 +94,7 @@ Each line is one call of run.sh and its last verdict.
   run.sh before -> exit 0: PASS before: nothing was stored on the zone
   run.sh upgrade ztd-resource -> exit 1: STOP: ztd-resource: the upgrade failed; next: check ztd-resource
   run.sh check ztd-resource -> exit 1: STOP: ztd-resource is 'failed'; the live objects are unchanged and nothing needs restoring; a failure of the admission provider, not of the release (ADM-PROVIDER-DOWN alone): one 'repeat' is possible, with supervision
-  run.sh repeat ztd-resource -> exit 1: STOP: the zone changed
+  run.sh repeat ztd-resource -> exit 1: STOP: the zone changed; the watch of the pods is intact
   writes so far: 1
 # a route stops working between the check and the repeat, then works again
   run.sh before -> exit 0: PASS before: nothing was stored on the zone
@@ -159,7 +159,7 @@ Each line is one call of run.sh and its last verdict.
   writes so far: 2
 # a pod restarts before 'end'
   run.sh before -> exit 0: PASS before: nothing was stored on the zone
-  run.sh end -> exit 1: STOP: the zone changed
+  run.sh end -> exit 1: STOP: the zone changed; the watch of the pods is intact
   ztd-edge.direct.values.yaml is written
   run.sh end -> exit 0: PASS end: the clean revisions above are the rollback targets
 # two steps at once
@@ -183,8 +183,8 @@ Each line is one call of run.sh and its last verdict.
   run.sh clean-revision other 1 -> exit 1: STOP: unknown release other
 # the upgrade changes an object, same UID
   run.sh before -> exit 0: PASS before: nothing was stored on the zone
-  run.sh upgrade ztd-resource -> exit 1: STOP: the zone changed
-  run.sh check ztd-resource -> exit 1: STOP: the zone changed
+  run.sh upgrade ztd-resource -> exit 1: STOP: the zone changed; the watch of the pods is intact
+  run.sh check ztd-resource -> exit 1: STOP: the zone changed; the watch of the pods is intact
 # token store: pending (the four releases before it were upgraded first)
   run.sh before -> exit 0: PASS before: nothing was stored on the zone
   run.sh upgrade ztd-token-store -> exit 1: STOP: migrate status: exit 3
@@ -198,12 +198,12 @@ Each line is one call of run.sh and its last verdict.
   writes so far: 0
 # the upgrade changes only the UID of the schema ServiceAccount, on production
   run.sh before -> exit 0: PASS before: nothing was stored on the zone
-  run.sh upgrade ztd-resource -> exit 1: STOP: the zone changed
-  run.sh check ztd-resource -> exit 1: STOP: the zone changed
+  run.sh upgrade ztd-resource -> exit 1: STOP: the zone changed; the watch of the pods is intact
+  run.sh check ztd-resource -> exit 1: STOP: the zone changed; the watch of the pods is intact
   writes so far: 1
 # the same on an isolated cluster, before the token store's hooks ran
   run.sh before -> exit 0: PASS before: nothing was stored on the zone
-  run.sh upgrade ztd-resource -> exit 1: STOP: the zone changed
+  run.sh upgrade ztd-resource -> exit 1: STOP: the zone changed; the watch of the pods is intact
   writes so far: 1
 # the recorded revision has no selector but an older image
   run.sh before -> exit 0: PASS before: nothing was stored on the zone
@@ -259,8 +259,8 @@ Each line is one call of run.sh and its last verdict.
   writes so far: 1
 # the recorded revision has an older image and a live object changed too
   run.sh before -> exit 0: PASS before: nothing was stored on the zone
-  run.sh upgrade ztd-resource -> exit 1: STOP: the zone changed
-  run.sh check ztd-resource -> exit 1: STOP: the zone changed
+  run.sh upgrade ztd-resource -> exit 1: STOP: the zone changed; the watch of the pods is intact
+  run.sh check ztd-resource -> exit 1: STOP: the zone changed; the watch of the pods is intact
 # a finished release moves before the next one
   run.sh before -> exit 0: PASS before: nothing was stored on the zone
   run.sh upgrade ztd-resource -> exit 0: PASS ztd-resource: revision 10
@@ -315,7 +315,7 @@ Each line is one call of run.sh and its last verdict.
   writes so far: 2
 # the watch is interrupted and the server no longer has what was missed: it cannot resume
   run.sh before -> exit 0: PASS before: nothing was stored on the zone
-  watch: INTERRUPTED: the server no longer has the events since the last one seen
+  watch: LOST: the server no longer has the events since the last one seen
   run.sh upgrade ztd-resource -> exit 1: STOP: nothing more is written: see 'The watch of the pods'
   watch: STOP: the watch is lost: what happened meanwhile cannot be known
   run.sh upgrade ztd-resource -> exit 1: STOP: nothing more is written: see 'The watch of the pods'
@@ -405,7 +405,7 @@ Each line is one call of run.sh and its last verdict.
   writes so far: 2
 # the watch is interrupted and the server answers HTTP 410 when it is opened again: the run ends
   run.sh before -> exit 0: PASS before: nothing was stored on the zone
-  watch: INTERRUPTED: the server no longer has the events since the last one seen
+  watch: LOST: the server no longer has the events since the last one seen
   run.sh upgrade ztd-resource -> exit 1: STOP: nothing more is written: see 'The watch of the pods'
   watch: STOP: the watch is lost: what happened meanwhile cannot be known
   run.sh upgrade ztd-resource -> exit 1: STOP: nothing more is written: see 'The watch of the pods'
@@ -427,6 +427,45 @@ Each line is one call of run.sh and its last verdict.
 # someone records a revision of a release that the run has not reached
   run.sh before -> exit 0: PASS before: nothing was stored on the zone
   run.sh upgrade ztd-resource -> exit 1: STOP: ztd-edge is at revision 7, not 6: something else wrote
+  writes so far: 0
+# HTTP 410 at the same moment as the timer: the watch is lost, not interrupted
+  run.sh before -> exit 0: PASS before: nothing was stored on the zone
+  watch: LOST: the server no longer has the events since the last one seen
+  run.sh upgrade ztd-resource -> exit 1: STOP: nothing more is written: see 'The watch of the pods'
+  the watch of the pods is lost: the server no longer has the events since the last one seen|
+  watch: STOP: the watch is lost: what happened meanwhile cannot be known
+  run.sh intact -> exit 1: STOP: nothing more is written: see 'The watch of the pods'
+  writes so far: 0
+# a pod is born, then 410: the loss is said first
+  run.sh before -> exit 0: PASS before: nothing was stored on the zone
+  watch: LOST: the server no longer has the events since the last one seen
+  run.sh upgrade ztd-resource -> exit 1: STOP: nothing more is written: see 'The watch of the pods'
+  the watch of the pods is lost: the server no longer has the events since the last one seen; a pod was also born or gone: ADDED ghost|
+  run.sh intact -> exit 1: STOP: nothing more is written: see 'The watch of the pods'
+  the watch of the pods is lost: the server no longer has the events since the last one seen; a pod was also born or gone: ADDED ghost|
+  writes so far: 0
+# the zone changed and the watch is intact, then the watch is lost too
+  run.sh before -> exit 0: PASS before: nothing was stored on the zone
+  run.sh upgrade ztd-resource -> exit 1: STOP: the zone changed; the watch of the pods is intact
+  the zone is not what it was in the first snapshot|
+  run.sh intact -> exit 0: PASS intact: the server confirms the watch, and no pod was born or gone
+  run.sh upgrade ztd-resource -> exit 1: STOP: nothing more is written: see 'The watch of the pods'
+  the zone is not what it was in the first snapshot|the watch of the pods is lost: the server no longer has the events since the last one seen|
+  run.sh intact -> exit 1: STOP: nothing more is written: see 'The watch of the pods'
+  the watch of the pods is lost: the server no longer has the events since the last one seen|
+  writes so far: 0
+# the watch is interrupted during 'before', then asked
+  run.sh before -> exit 1: STOP: nothing more is written: see 'The watch of the pods'
+  the watch of the pods is interrupted: kubectl failed with exit 1|
+  run.sh intact -> exit 1: STOP: nothing more is written: see 'The watch of the pods'
+  the watch of the pods is interrupted: kubectl failed with exit 1|
+  run.sh intact -> exit 0: PASS intact: the server confirms the watch, and no pod was born or gone
+  run.sh before -> exit 1: STOP: <work> was used already; take a new directory
+  writes so far: 0
+# a pod is born and gone, the watch is intact
+  run.sh before -> exit 0: PASS before: nothing was stored on the zone
+  run.sh intact -> exit 1: STOP: nothing more is written: see 'The watch of the pods'
+  a pod was born or gone since the watch began: ADDED ghost, DELETED ghost|
   writes so far: 0
 # run.sh alone gets TERM while Helm is upgrading
   run.sh before -> exit 0: PASS before: nothing was stored on the zone

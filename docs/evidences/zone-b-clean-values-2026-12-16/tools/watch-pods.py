@@ -7,7 +7,8 @@
 # It lists the pods once, then watches from that resource version in short segments, each from the last version
 # seen. The proof is a BOOKMARK: the server's word that it has sent every event up to that version. The gate reads the
 # server's present version and waits for a new bookmark at or past it. A segment without one proves nothing, however
-# it ends. Resuming replays what was missed; when the server no longer has it (410), the watch is lost for good.
+# it ends. Resuming replays what was missed; when the server no longer has it (410), the watch is lost for good,
+# whatever else happened at that moment.
 # Writes names, UIDs and owners, no address and no node; kubectl's own errors, in *.err, can hold an address.
 import fcntl
 import json
@@ -25,6 +26,8 @@ HOOK = "Job ztd-token-store-migrate"
 # What kubectl prints when the server refuses to open the watch with HTTP 410, with and without a Status in the answer.
 GONE = re.compile(r"^Error from server( \((Expired|Gone)\):|: too old resource version|: .* status code 410 )", re.M)
 LOST = "the server no longer has the events since the last one seen"
+BY_HAND = "the watch was stopped by hand"
+stopped = threading.Event()
 
 
 def path(name):
@@ -43,7 +46,10 @@ def write(name, value):
 
 
 def note(text):
-    print(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), text, flush=True)
+    try:
+        print(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), text, flush=True)
+    except OSError:
+        pass  # the terminal is gone: what was seen must still be judged and kept
 
 
 def listed(context, err):
@@ -58,10 +64,12 @@ def grace(seconds):
 
 
 def segment(context, state, baseline):
-    """One watch. Returns None when the server closed it in time, so the next may follow, else why it is an interruption."""
+    """One watch. Returns None when the server closed it in time, so the next may follow, else why it is an interruption.
+
+    Everything the server sent is read before anything is judged, also after a kill, and a 410 wins over all the rest."""
     seconds = state["seconds"]
     url = "%s?watch=1&allowWatchBookmarks=true&resourceVersion=%s&timeoutSeconds=%d" % (PODS, state["version"], seconds)
-    began, late = time.monotonic(), threading.Event()
+    began, late, why = time.monotonic(), threading.Event(), None
     with open(path("kubectl.err"), "a") as err:
         said = err.tell()
         kubectl = subprocess.Popen(["kubectl", "--context", context, "get", "--raw", url], stdout=subprocess.PIPE, stderr=err)
@@ -70,45 +78,66 @@ def segment(context, state, baseline):
         late.set()
         kubectl.kill()
 
+    def by_hand(*_):
+        stopped.set()
+        kubectl.kill()
+
+    for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, by_hand)
+    if stopped.is_set():
+        kubectl.kill()
     timer = threading.Timer(seconds + grace(seconds), expire)
     timer.start()
     try:
         for line in kubectl.stdout:
-            event = json.loads(line)
-            kind, meta = event["type"], event["object"].get("metadata", {})
-            if kind == "ERROR":
-                if event["object"].get("code") == 410:
+            try:
+                event = json.loads(line)
+                if event["type"] == "ERROR" and (event["object"].get("code") == 410 or event["object"].get("reason") in ("Expired", "Gone")):
                     state["state"] = "lost"
                     return LOST
-                return "the server sent an error"
-            if kind != "BOOKMARK" and (kind == "DELETED" or meta["uid"] not in baseline):
-                seen = {"type": kind, "name": meta["name"], "uid": meta["uid"],
-                        "owners": ["%s %s" % (o["kind"], o["name"]) for o in meta.get("ownerReferences") or []]}
-                state["events"].append(seen)
-                note("POD %(type)s %(name)s %(uid)s" % seen)
-            int(meta["resourceVersion"])  # the gate compares them as numbers: anything else interrupts the watch
-            state["version"] = meta["resourceVersion"]
-            if kind == "BOOKMARK":
-                state["bookmark"] = state["version"]
-                state["bookmarks"] += 1
-            write("state.json", state)
+                if not why:
+                    why = take(event, state, baseline)
+            except (ValueError, KeyError, TypeError, AttributeError) as e:
+                why = why or "the watch failed: %s" % type(e).__name__
         code = kubectl.wait()
     finally:
         timer.cancel()
         kubectl.kill()
         kubectl.wait()
+    with open(path("kubectl.err")) as err:
+        err.seek(said)
+        if GONE.search(err.read()):
+            state["state"] = "lost"
+            return LOST
+    if why:
+        return why
+    if stopped.is_set():
+        return BY_HAND
     if late.is_set():
         return "the server did not close the watch in time"
     if code:
-        with open(path("kubectl.err")) as err:
-            err.seek(said)
-            if GONE.search(err.read()):
-                state["state"] = "lost"
-                return LOST
         return "kubectl failed with exit %d" % code
     if time.monotonic() - began < seconds - 0.2:
         return "the watch was closed early"
     return None
+
+
+def take(event, state, baseline):
+    """Keeps what one event says. Returns why it interrupts the watch, if it does."""
+    kind, meta = event["type"], event["object"].get("metadata", {})
+    if kind == "ERROR":
+        return "the server sent an error"
+    if kind != "BOOKMARK" and (kind == "DELETED" or meta["uid"] not in baseline):
+        seen = {"type": kind, "name": meta["name"], "uid": meta["uid"],
+                "owners": ["%s %s" % (o["kind"], o["name"]) for o in meta.get("ownerReferences") or []]}
+        state["events"].append(seen)
+        note("POD %(type)s %(name)s %(uid)s" % seen)
+    int(meta["resourceVersion"])  # the gate compares them as numbers: anything else interrupts the watch
+    state["version"] = meta["resourceVersion"]
+    if kind == "BOOKMARK":
+        state["bookmark"] = state["version"]
+        state["bookmarks"] += 1
+    write("state.json", state)
 
 
 def run(context, seconds):
@@ -136,19 +165,14 @@ def run(context, seconds):
         note("watching %d pods" % len(baseline))
     state.update(state="watching", seconds=seconds, why="")
     write("state.json", state)
-    why = "the watch was stopped by hand"
-    for number in (signal.SIGTERM, signal.SIGHUP):
-        signal.signal(number, signal.default_int_handler)
+    why = None
     try:
-        while not os.path.exists(path("stop")):
+        while not why and not os.path.exists(path("stop")):
             why = segment(context, state, baseline)
-            if why:
-                break
-            why = "the watch was stopped by hand"
-        else:
-            why = ""
+            if stopped.is_set():
+                why = why or BY_HAND
     except KeyboardInterrupt:
-        pass
+        why = BY_HAND
     except Exception as e:
         why = "the watch failed: %s" % type(e).__name__
     if not why:
@@ -160,7 +184,7 @@ def run(context, seconds):
     if state["state"] != "lost":
         state["state"] = "interrupted"
     write("state.json", state)
-    note("INTERRUPTED: " + why)
+    note("%s: %s" % (state["state"].upper(), why))
     sys.exit(1)
 
 
@@ -180,27 +204,33 @@ def gate(context, resumed, hooks_ran):
             sys.exit("the watch of the pods was never started")
         state = read("state.json")
         seen = [e for e in state["events"] if not (hooks_ran and e["owners"] == [HOOK])]
-        if seen:
-            sys.exit("a pod was born or gone since the watch began: " + ", ".join(sorted({"%(type)s %(name)s" % e for e in seen})))
+        pods = ", ".join(sorted({"%(type)s %(name)s" % e for e in seen}))
+
+        def refuse(why):
+            sys.exit("the watch of the pods " + why + ("; a pod was also born or gone: " + pods if pods else ""))
+
+        # What the watch itself is worth comes first, a lost one before all: only an intact one can say what happened.
         if state["state"] != "watching":
-            sys.exit("the watch of the pods is " + ": ".join(filter(None, (state["state"], state["why"]))))
+            refuse("is " + ": ".join(filter(None, (state["state"], state["why"]))))
         if not running():
-            sys.exit("the watch of the pods is interrupted: it does not run")
+            refuse("is interrupted: it does not run")
         if state["resumed"] != resumed:
-            sys.exit("the watch of the pods was interrupted and resumed during this step: its other checks are too old")
+            refuse("was interrupted and resumed during this step: its other checks are too old")
         if before is None:
             before = state["bookmarks"]
             try:
                 now = int(listed(context, "gate.err")["metadata"]["resourceVersion"])
             except (subprocess.CalledProcessError, ValueError, KeyError, TypeError):
-                sys.exit("the watch of the pods is not confirmed: the server did not give its present version")
+                refuse("is not confirmed: the server did not give its present version")
             began = time.monotonic()
             continue
         # A bookmark that came after the question, and that covers the moment of the question.
         if state["bookmarks"] > before and int(state["bookmark"]) >= now:
+            if pods:
+                sys.exit("a pod was born or gone since the watch began: " + pods)
             return
         if time.monotonic() - began > 2 * (state["seconds"] + grace(state["seconds"])):
-            sys.exit("the watch of the pods is not confirmed: no bookmark from the server since the question")
+            refuse("is not confirmed: no bookmark from the server since the question")
         time.sleep(0.2)
 
 

@@ -9,7 +9,7 @@ The watch, `watch-pods.py` with segments of 10 s, the same on Kubernetes 1.34.3 
   the watch is started again                    it resumes; the gate passes after 6 to 7 s
   stopped; a pod is born and gone
   the watch is started again                    it resumes and reports POD ADDED, POD MODIFIED and POD DELETED of that pod
-                                                the gate refuses at once
+                                                the gate refuses
   the `stop` file that `end` writes             the watch ends by itself
   etcd compacted while the watch was down,
   the API server restarted

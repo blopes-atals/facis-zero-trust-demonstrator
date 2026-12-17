@@ -131,19 +131,33 @@ bookmark that comes after that question and reaches that version. An earlier pro
   checked again. The steps do all of that, and a step during which the watch was resumed stops: run the one that
   the table gives.
 - **Lost**: the server no longer has what was missed (410, in the stream or when the watch is opened). The gap cannot be
-  closed and the run ends here, also during `before`. A new one needs a new approval.
+  closed: the run ends here and a new one needs a new approval, also before the first write. This wins over everything
+  that happens at the same moment, and the message says it first, also when a pod was born or gone.
 - **A pod was born or gone**, whatever the reason: nothing more is written and the run ends here. `watch/state.json`
   names the pod and its owner.
+
+`a pod was born or gone since the watch began` and `the zone changed; the watch of the pods is intact` are said only
+after the server has confirmed the watch. When the message is about the watch itself, that comes first, whatever it adds
+about a pod or the zone.
 
 Never delete anything in `watch/`, and never start `watch` from a loop. `end` closes the watch. If the run ends earlier,
 stop it with Ctrl-C.
 
 ### A new run before the first write
 
-When a pod is born or gone, or the zone no longer matches the first snapshot, before the first write, the run ends and
-all its records stay. A new one may begin only after all of this, in this order:
+When a pod is born or gone, or the zone no longer matches the first snapshot, before the first write, the run ends. A new
+one may begin only when the watch is intact. Leave the old watch running, or start it again if it was interrupted, and ask:
 
-1. No write of Helm began in the old run. Both commands print nothing, and no `run.sh upgrade` and no `helm` process is left:
+```bash
+$run intact   # reads only
+```
+
+It is intact when the answer is `PASS intact` or `a pod was born or gone since the watch began`. After any other answer
+no new run begins: an interrupted or unconfirmed watch is first brought back as described above, and asked again.
+**If the watch is lost, a new run needs a new approval.** With an intact watch, in this order:
+
+1. The old `ZTD_WORK` and all its records stay as they are.
+2. No write of Helm began in the old run. Both commands print nothing, and no `run.sh upgrade` and no `helm` process is left:
 
    ```bash
    grep ' UPGRADE ztd-' "$ZTD_WORK/run.log"
@@ -151,9 +165,9 @@ all its records stay. A new one may begin only after all of this, in this order:
    ```
 
    **With any doubt about a write, do not begin again**: going on needs a new approval.
-2. The cause is known and solved.
-3. The zone is confirmed: the six releases `deployed` at the approved revisions, the pods ready, both routes working.
-4. A new private `ZTD_WORK` in both terminals, then `watch`, and only then a complete `before`.
+3. The cause is known and solved.
+4. The zone is confirmed: the six releases `deployed` at the approved revisions, the pods ready, both routes working.
+5. A new private `ZTD_WORK` in both terminals, then `watch`, and only then the complete `before` again.
 
 ### One repeat
 
@@ -186,11 +200,11 @@ A new pod or ReplicaSet is a changed zone, whatever the reason and even when it 
 
 | What happened | What to do |
 |---|---|
-| `STOP` in `before` | Nothing was stored. If the watch `is lost`, the run ends here and a new one needs a new approval. If a pod was born or gone, or the zone changed, see [A new run before the first write](#a-new-run-before-the-first-write). Otherwise find the cause and solve it; start again with a new `ZTD_WORK`, `watch` and `before` |
+| `STOP` in `before` | Nothing was stored. If the watch `is lost`, the run ends here and a new one needs a new approval. If a pod was born or gone, the zone changed, or the message is about the watch, see [A new run before the first write](#a-new-run-before-the-first-write). Otherwise find the cause and solve it; start again with a new `ZTD_WORK`, `watch` and `before` |
 | `STOP` in `upgrade` before the line `UPGRADE <release>` | Nothing was written for this release. Find the cause; `$run upgrade <release>` may run again only if the zone still matches the first snapshot, which it checks. If it does not, the run ends here; see [A new run before the first write](#a-new-run-before-the-first-write) |
 | `STOP` in `end` | `end` only reads: run it again. If the zone changed or a release moved to another revision, it keeps stopping, but by then it has listed the clean revisions and written `ztd-edge.direct.values.yaml`. Not when a release is no longer `deployed`: that stops it at once |
 | `no watch of the pods`, or the watch `is interrupted`, `was interrupted and resumed` or `is not confirmed` | Nothing is written and nothing accepted meanwhile. Start `$run watch` again if it does not run; if it is suspended, bring it back or end it first: see [The watch of the pods](#the-watch-of-the-pods); then go on with this table's row for the step that stopped |
-| `a pod was born or gone`, or the watch `is lost` | Stop; the run ends here. Only for a pod, and only before the first write: [A new run before the first write](#a-new-run-before-the-first-write). After the line `UPGRADE <release>`, `$run check <release>` still says whether a live object changed. That release is not accepted, so it has no rollback target; the ones before it stay clean |
+| `a pod was born or gone`, or the watch `is lost` | Stop; the run ends here. Lost: a new run needs a new approval. A pod, the watch intact, before the first write: [A new run before the first write](#a-new-run-before-the-first-write). After the line `UPGRADE <release>`, `$run check <release>` still says whether a live object changed: it lists the differences before it stops. That release is not accepted, so it has no rollback target; the ones before it stay clean |
 | `STOP` in `upgrade` or `repeat` after the line `UPGRADE <release>` | `$run check <release>`. It only reads, and may be run again. It either finishes the release's checks (`PASS`: go on with the next release) or says what is wrong |
 | `STOP` in `repeat` before the line `UPGRADE <release>` | Nothing was written by it. Find the cause, then `$run repeat <release>` again |
 | A step was killed or interrupted, or `STOP: another step is running` | Do not `kill` a step. First make sure that no `run.sh` and no `helm` process is left; then remove `$ZTD_WORK/lock`. If the line `UPGRADE <release>` was printed, go on with `$run check <release>` (`is done` means that the step finished by itself: next release); if not, run the same step again |
