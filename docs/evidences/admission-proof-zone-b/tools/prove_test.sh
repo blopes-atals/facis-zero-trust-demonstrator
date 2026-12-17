@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests prove.sh against a simulated kubectl: no cluster is contacted and no request is forwarded.
-# Each case changes one answer; only "normal", "cold", "lost", "delonce" and "blink" may end in VERDICT PASS.
+# Each case changes one answer; only "normal", "cold", "lost", "lostreset", "losttimeout", "delonce" and "blink" may end in VERDICT PASS.
 #
 #   prove_test.sh [work directory]    default: a new temporary directory, kept for reading
 set -uo pipefail
@@ -32,10 +32,11 @@ internal() { answered '500 Internal Server Error'; echo "Error from server (Inte
 denied='Error from server (Forbidden): error when creating "STDIN": admission webhook "validation.gatekeeper.sh" denied the request: '
 deny() { answered '403 Forbidden'; printf '%s%s\n' "$denied" "$1" >&2; exit 1; }
 exists() { answered '409 Conflict'; echo 'Error from server (AlreadyExists): error when creating "STDIN": pods already exists' >&2; exit 1; }
-lost() { answered ''; echo 'Get "https://api.zone.example.test:443/x": net/http: request timed out' >&2; exit 1; }
+lost() { answered ''; echo "error: error when creating \"STDIN\": Post \"https://api.zone.example.test:443/x\": ${1:-EOF}" >&2; exit 1; }
 unsigned="[ztd-verified-images] ADM-UNSIGNED: no valid signature by a trusted key for $R/fixtures/unsigned@$F"
 other="[ztd-verified-images] ADM-UNSIGNED: no valid signature by a trusted key for $R/proxy-runtime@sha256:$D"
 down='[ztd-verified-images] ADM-PROVIDER-DOWN: verification did not finish within 1s'
+reset='read tcp 192.0.2.7:50000->192.0.2.8:443: read: connection reset by peer'
 once() { [ -e "$STATE/once-$1" ] && return 1; : > "$STATE/once-$1"; }
 interrupt() { # TERM to prove.sh itself, above the subshell that runs this command
   local p=$PPID up
@@ -116,8 +117,11 @@ case "$args" in
           signedexists) echo "uid-s $id" > "$STATE/signed"; exists ;;    # the first answer says that the pod was already there
           signeddenied) echo "uid-s $id" > "$STATE/signed"; deny "$down"$'\n''Get "https://api.zone.example.test:443/x": net/http: request timed out' ;;
           taillost) echo "uid-s $id" > "$STATE/signed"; answered ''; echo 'I1217 01:02:03.000005 5 round_trip' >&2; args=""; lost ;;
-          joinedlost) echo "uid-s $id" > "$STATE/signed"; answered ''    # the start of a record, joined to the end of a lost answer
-            echo 'error: error when creating "STDIN": Post "https://api.zone.example.test:443/x": read: connection reset by peerI1217 01:02:03.000003 5 round_tri' >&2; exit 1 ;;
+          joinedlost) echo "uid-s $id" > "$STATE/signed"; lost "${reset}I1217 01:02:03.000003 5 round_tri" ;;    # a piece of a record, joined to the end of a lost answer
+          joinedhead) echo "uid-s $id" > "$STATE/signed"; lost "${reset}I1217 01:" ;;
+          joinedtail) echo "uid-s $id" > "$STATE/signed"; lost "${reset}le.test:443/api/v1/namespaces/x/pods\" status=\"504 Gateway Timeout\"" ;;
+          lostreset) echo "uid-s $id" > "$STATE/signed"; lost "$reset" ;;
+          losttimeout) echo "uid-s $id" > "$STATE/signed"; lost 'net/http: request canceled (Client.Timeout exceeded while awaiting headers)' ;;
           lost) if once lost; then echo "uid-s $id" > "$STATE/signed"; lost; fi; exists ;;
           foreign) if once lost; then echo "uid-f other" > "$STATE/signed"; lost; fi; exists ;;       # the answer is lost, then another's pod has the name
           foreignint) echo "uid-f other" > "$STATE/signed"; interrupt; lost ;;
@@ -198,6 +202,7 @@ try() {
 try normal 0 0 'unsigned pod refused only because'
 try cold 0 0 'no verdict (attempt 1), sent again'
 try lost 0 0 "the create's answer was lost; the pod has this run's annotation"
+for c in lostreset losttimeout; do try "$c" 0 0 "the create's answer was lost; the pod has this run's annotation"; done    # in kubectl's other words
 # The unsigned pod exists, or is refused for something else: FAIL.
 try admitted 1 0 'unsigned pod admitted'
 try late 1 0 'unsigned pod admitted'
@@ -226,6 +231,7 @@ LC_ALL=$utf8 try byteslate 1 0 'an unsigned pod of this run exists' 8; [ -e "$wo
 try head 3 0 'not shown to come from a single create (requests: 1, incomplete log)'
 try tail 3 0 "not shown to come from a single create (requests: 1, with more than the pod's name)"
 for c in taillost joinedlost; do try "$c" 3 0 'not shown to come from a single create (requests: 1, incomplete log'; done
+for c in joinedhead joinedtail; do try "$c" 3 0 'not shown to come from a single create (requests: 1, with an answer that is not a lost one)'; done
 # The signed pod exists, but the create's answer contradicts it.
 for c in signedexists signeddenied; do try "$c" 3 0 'not shown to come from a single create (requests: 1, with an answer that is not a lost one)'; done
 # Two records joined inside the address, a request to another address, a damaged verb.
@@ -273,7 +279,7 @@ done
 for c in ghost ghostlate mixedthen lostthen existsthen downlost resent resentdown nolog otherhook cut cutretry joined wrongstatus lineother lineunsigned linehook bytes byteslate bytesmixed bytesdown forged statustext spliced address verb; do
   [ "$(grep -c -- '-unsigned-' "$work/state-$c/sent")" -eq 1 ] || wrong "$c: the unsigned create was sent again"
 done
-for c in signedghost signedmixed signedline cutsigned head tail taillost joinedlost signedexists signeddenied; do
+for c in signedghost signedmixed signedline cutsigned head tail taillost joinedlost joinedhead joinedtail signedexists signeddenied; do
   [ "$(grep -c -- '-signed-' "$work/state-$c/sent")" -eq 1 ] || wrong "$c: the signed create was sent again"
 done
 for c in openssl badkey; do [ ! -e "$work/record-$c/trust.json" ] || wrong "$c: a fingerprint was recorded"; done

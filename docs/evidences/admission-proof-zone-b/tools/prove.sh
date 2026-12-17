@@ -253,6 +253,8 @@ stored_or_not() {
 }
 # The first words of an answer of kubectl.
 KNOWN='(Error from server |The Pod "|Unable to connect to the server: |The connection to the server |error: |(Get|Post) "https://)'
+# A lost answer of a create, whole, in the words of kubectl. One in other words is not taken for a lost one.
+LOST='^error: error when creating "STDIN": Post "https://[^" ]+": (EOF|read tcp [^ ]+: read: connection reset by peer|(net/http: request canceled|context deadline exceeded) \(Client\.Timeout exceeded while awaiting headers\)|http2: client connection lost)$'
 # count_requests <exit status> <pod name>: from the output raw, sets answer and sent: "1" only when the log is whole,
 # holds one POST, that POST's HTTP status is the one of the answer, and the answer to a success is the pod's name.
 count_requests() {
@@ -314,7 +316,7 @@ attempt() {
     case "$found" in
       own) if [ "$status" -ne 0 ]; then
           # Lost means no HTTP status at all: any other answer contradicts a single create that stored the pod.
-          if [[ "$sent" = 1 && "$posts" == *' status="" '* && "$answer" != *$'\n'* && "$answer" =~ ^$KNOWN ]]; then
+          if [[ "$sent" = 1 && "$posts" == *' status="" '* && "$answer" =~ $LOST ]]; then
             note "      $1: the create's answer was lost; the pod has this run's annotation"
           else
             sent="$sent, with an answer that is not a lost one"

@@ -128,7 +128,8 @@ last answer. The script therefore counts the requests in `kubectl`'s own log: a 
 exactly one create was sent. The output must be whole records, then the answer, all in printable ASCII. If a record is cut
 short, damaged or joined to another, or if the address or the HTTP
 status of the one create is not that of the answer, the count is not known, the run is `INCONCLUSIVE` and
-nothing is sent again. For the signed pod the answer must be the pod's name alone, or a lost one (no HTTP status). A record that is missing without any trace cannot be noticed. `check` confirms that the
+nothing is sent again. For the signed pod the answer must be the pod's name alone, or a lost one: no HTTP status, and one of the known
+messages of `kubectl` for a lost connection or a time-out, whole. A record that is missing without any trace cannot be noticed. `check` confirms that the
 installed `kubectl` writes that log in the known form.
 
 ## Record
@@ -180,8 +181,8 @@ Where the live zone differs from this repository:
 
 ## What is tested, and what is not yet
 
-`tools/prove_test.sh` runs the script against a simulated `kubectl`, with no cluster: 90 cases. Five may pass:
-normal; a time-out followed by the refusal; a create whose answer was lost; a deletion that worked at the
+`tools/prove_test.sh` runs the script against a simulated `kubectl`, with no cluster: 94 cases. Seven may pass:
+normal; a time-out followed by the refusal; a create whose answer was lost, in three forms; a deletion that worked at the
 second try; one failed read of the signed pod. Among the others: an admitted unsigned pod; time-outs only; the
 refusal followed by a time-out or any other line; a create that succeeded but is not found, or an unclear
 answer, each followed by the expected refusal; a create that `kubectl` itself sent twice; a request log that is cut short, joined or
