@@ -128,7 +128,7 @@ pods=<folder of the two pod manifests of the zone B admission proof>
 scripts/admission/timeouts.sh show    # expected: 3 2 1
 $m state "$out/before"
 jq '.webhooks | map(del(.clientConfig.caBundle))' "$out/before"
-jq '.selectedNamespaces, .readyEndpoints' "$out/before"
+jq '.gatekeeperMutatingWebhooks, .gatekeeperConfig, .selectedNamespaces, .readyEndpoints' "$out/before"
 kubectl -n gatekeeper-system get pods
 ```
 
@@ -157,11 +157,11 @@ $m cold "$out/cold-signed" "$pods/pod-signed.yaml" signed 10
 $m cold "$out/cold-unsigned" "$pods/pod-unsigned.yaml" unsigned 2
 ```
 
-- Ten samples take about 50 minutes. The API server chooses the replica, not the script: repeat in a new folder until **each
+- Ten samples take about 50 minutes. The API server chooses the replica, not the script: repeat in a new folder, 330 s after the last sample, until **each
   replica** has at least 10 signed samples.
 - The answer is to the whole pod, so it includes the sidecar's image when that is cold too.
 - If an audit (every 60 s) or another admission runs at the same time, the script stops, because the request cannot be given
-  to one replica. The samples before that one stay valid; start again in a new folder.
+  to one replica. The samples before that one stay valid; start again after 330 s in a new folder.
 - It also shows that **a time-out is not remembered**: after the time-outs, the same replica gives the true verdict
   within 25 s, and a stored refusal would last 30 s. In the code, `ADM-PROVIDER-DOWN` is never put in the cache, and
   the test `TestSlowVerificationCompletesDetached` covers it.
@@ -222,31 +222,45 @@ The loop and the `DRY_RUN=1` command send server-side dry runs, which store noth
 
 ```bash
 for r in gatekeeper admission; do
-  helm history "$r" -n gatekeeper-system -o json | jq -r --arg r "$r" '.[-1] | [$r, .revision, .status, .chart] | @tsv'
-  n=$(helm history "$r" -n gatekeeper-system -o json | jq -r '.[-1].revision')
-  helm get manifest "$r" -n gatekeeper-system --revision "$n" | grep -E '^  (timeoutSeconds|timeout):|--request-timeout='
-  helm get manifest "$r" -n gatekeeper-system --revision "$n" | sed '/^[[:space:]]*$/d' | openssl dgst -sha256 > "$out/way-back-$r"
+  ( set -o pipefail    # a failed read must not pass for an empty manifest
+    helm history "$r" -n gatekeeper-system -o json | jq -er --arg r "$r" '.[-1] | [$r, .revision, .status, .chart] | @tsv' &&
+    n=$(helm history "$r" -n gatekeeper-system -o json | jq -er '.[-1] | select(.status == "deployed") | .revision') &&
+    helm get manifest "$r" -n gatekeeper-system --revision "$n" | grep -E '^  (timeoutSeconds|timeout):|--request-timeout=' &&
+    helm get manifest "$r" -n gatekeeper-system --revision "$n" | sed '/^[[:space:]]*$/d' | openssl dgst -sha256 > "$out/way-back-$r"
+  ) || { rm -f "$out/way-back-$r"; echo "STOP: $r is not validated"; }
 done
 ```
 
 On 17 December 2026 they were revision 5 of `gatekeeper` and revision 10 of `admission`. The way back is
 `timeouts.sh` (step 5), not a rollback to these revisions; they are what its result is compared with.
 
-**Then one upgrade at a time.** Each command changes one limit. After each, compare, and see that the way back is ready:
+**Then one upgrade at a time**, one block each. A block changes one limit, compares, and sees that the way back is
+ready. Run the next block only after `go on`:
 
 ```bash
-scripts/admission/timeouts.sh 10 2 1    # 1: webhook
-$m state "$out/after-1"; $m compare "$out/before" "$out/after-1"; DRY_RUN=1 scripts/admission/timeouts.sh 3 2 1
-scripts/admission/timeouts.sh 10 8 1    # 2: Provider
-$m state "$out/after-2"; $m compare "$out/before" "$out/after-2"; DRY_RUN=1 scripts/admission/timeouts.sh 3 2 1
-scripts/admission/timeouts.sh 10 8 6    # 3: verifier; replaces the provider's pods and empties both caches
-kubectl -n gatekeeper-system rollout status deploy/ztd-admission-provider --timeout=120s
-$m state "$out/after-3"; $m compare "$out/before" "$out/after-3"; DRY_RUN=1 scripts/admission/timeouts.sh 3 2 1
+# 1: webhook
+scripts/admission/timeouts.sh 10 2 1 && $m state "$out/after-1" && $m compare "$out/before" "$out/after-1" 10 2 1 &&
+  DRY_RUN=1 scripts/admission/timeouts.sh 3 2 1 && echo "go on" || echo "STOP"
 ```
 
-`compare` fails if anything but the time limits differs: the webhooks' scope and failure policy, the trusted keys, the
-constraints, the provider's pod template and replicas, the selected namespaces, or the number of ready endpoints of any
-Service in `gatekeeper-system` and in the selected namespaces. After any failure, stop and go back.
+```bash
+# 2: Provider
+scripts/admission/timeouts.sh 10 8 1 && $m state "$out/after-2" && $m compare "$out/before" "$out/after-2" 10 8 1 &&
+  DRY_RUN=1 scripts/admission/timeouts.sh 3 2 1 && echo "go on" || echo "STOP"
+```
+
+```bash
+# 3: verifier; replaces the provider's pods and empties both caches
+scripts/admission/timeouts.sh 10 8 6 && kubectl -n gatekeeper-system rollout status deploy/ztd-admission-provider --timeout=120s &&
+  $m state "$out/after-3" && $m compare "$out/before" "$out/after-3" 10 8 6 &&
+  DRY_RUN=1 scripts/admission/timeouts.sh 3 2 1 && echo "go on" || echo "STOP"
+```
+
+`compare` fails if the limits are not the expected ones, or if anything else that `state` reads differs: the webhooks, the
+trusted keys, the constraints and their templates, Gatekeeper's configuration with its excluded namespaces and its mutation objects, the
+pod templates and replicas in `gatekeeper-system`, the selected namespaces, or the number of ready endpoints of any
+Service in `gatekeeper-system` and in the selected namespaces. It does not read Secrets, roles or network policies. The
+policy objects are kept by Argo CD and can change by themselves in the window. After any `STOP`, find the cause and go back (step 5).
 
 **After the third upgrade go on only if all of this holds**, otherwise go back:
 
@@ -261,13 +275,12 @@ Single requests with `--dry-run=server` only, so no pod is created. The script s
 
 | # | Check | How | Passes when |
 |---|---|---|---|
-| 1 | Cold admission on **each** replica | `$m cold "$out/raised-signed" "$pods/pod-signed.yaml" signed 10`; repeat until each replica has answered cold 10 times | Every line says `time-outs before it: none`: admitted at the first request |
+| 1 | Cold admission on **each** replica | `$m cold "$out/raised-signed" "$pods/pod-signed.yaml" signed 10`; repeat until each replica has answered cold 10 times | Every line says `time-outs: replica 1 0, replica 2 0`: each was admitted at the first request |
 | 2 | Exact refusal | `$m cold "$out/raised-unsigned" "$pods/pod-unsigned.yaml" unsigned 2` | The script accepts only `ADM-UNSIGNED` for this; in `requests.txt` the image is `…/fixtures/unsigned@sha256:…` |
-| 3 | Latency | The lines of check 1, last value (the time in the provider) | The slowest is below the verifier's limit with a margin |
+| 3 | Latency | The lines of check 1, `in the provider`; it is a time only when the request did not meet a verification under way | The slowest is below the verifier's limit with a margin |
 | 4 | Audit | Read the next 30 minutes of audits | No `ADM-PROVIDER-DOWN`, and the length of a cold audit is known |
 
-- The buckets of the provider's histogram end at 2 s, so the script uses the sum. It is printed with six significant
-  digits, which is enough soon after the provider restarted.
+- The buckets of the provider's histogram end at 2 s, so the script uses the difference of the sum before and after the request.
 - In the minute after the third upgrade, one `connection refused` is possible while the Service is updated.
 
 **Final values.** Verifier: above the slowest cold sample of any replica, with a margin. One verification at a time is
@@ -284,9 +297,11 @@ scripts/admission/timeouts.sh 3 2 1    # verifier, then Provider, then webhook
 Then compare with the state and the revisions from before:
 
 ```bash
-$m state "$out/back"; $m compare "$out/before" "$out/back"    # limits 3, 2, 1s after
+$m state "$out/back" && $m compare "$out/before" "$out/back" 3 2 1
 for r in gatekeeper admission; do
-  helm get manifest "$r" -n gatekeeper-system | sed '/^[[:space:]]*$/d' | openssl dgst -sha256 | cmp - "$out/way-back-$r" && echo "$r: as before"
+  ( set -o pipefail
+    helm get manifest "$r" -n gatekeeper-system | sed '/^[[:space:]]*$/d' | openssl dgst -sha256 | cmp - "$out/way-back-$r"
+  ) && echo "$r: as before" || echo "$r: NOT as before, or not read"
 done
 ```
 
@@ -371,6 +386,9 @@ chart, 17 December 2026. It shows that the steps work, **not** the zone's latenc
 | The same pod again at once; a sample while other creates are sent | Both refused as samples: answered from the cache; not to be given to one replica |
 | Cold unsigned pod, 1 s limit | `ADM-UNSIGNED` at the first request, 0.4 s in the provider |
 | The temporary pod in `default` | 16 answers with status 401, about 0.3 s each; deletion confirmed |
+
+`tools/measure_test.sh` tests that script against a simulated `kubectl`: a time-out before the verdict, a cached answer, a metric that is
+not a number, an interruption, and changes that `compare` must report.
 
 Not rehearsed: ten samples in a row, a cold audit, many cold images at once, and a verification longer than
 6 s. `scripts/admission/timeouts_test.sh` covers the order, failed and killed upgrades and the refusals without
