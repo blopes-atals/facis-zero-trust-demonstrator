@@ -34,6 +34,8 @@ manifest() { # release
 case "$*" in
   "plugin install"*) ;;
   list*) chart=${CHART:-gatekeeper-3.23.1}; jq -n --arg c "$chart" '[{name: "gatekeeper", chart: $c}]' ;;
+  "get manifest "*--revision*) [ "${!#}" = 5 ] || replicas=${PENDING_REPLICAS:-2}    # the pending one may change more
+    read -r w p v < "$STATE.deployed"; [ "${!#}" = 5 ] || read -r w p v < "$STATE"; manifest "$3" "${replicas:-2}" ;;
   "get manifest "*) manifest "$3" ;;
   "history "*) jq -n --arg s "$(cat "$STATE.$2")" '[{revision: 4, status: "superseded"}, {revision: 5, status: "deployed"}] + if $s == "deployed" then [] else [{revision: 6, status: $s}] end' ;;
   "upgrade "*)
@@ -94,6 +96,7 @@ GATEKEEPER=failed DEPLOYED="3 2 1" check "a failed webhook step is completed" "1
 for target in "10 8 6" "3 2 1"; do
   ADMISSION=pending-upgrade DEPLOYED="10 2 1" check "a killed upgrade, to $target: the way out is named" "10 8 1" "$target" 1 "" "helm rollback admission 5 "
 done
+PENDING_REPLICAS=1 ADMISSION=pending-upgrade DEPLOYED="10 2 1" check "a killed upgrade that changed more: no rollback is named" "10 8 1" "10 8 6" 1 "" "would undo that too"
 # Refusals.
 DRY_RUN=true check "DRY_RUN is not 1" "3 2 1" "10 8 6" 1 "" "DRY_RUN is 1 or not set"
 check "verifier not shorter than provider" "3 2 1" "10 6 6" 1 "" "must satisfy"
@@ -101,6 +104,9 @@ check "webhook above the API server's maximum" "3 2 1" "31 8 6" 1 "" "must satis
 check "not a number" "3 2 1" "10 8 6s" 1 "" "not a whole number"
 check "one limit up, another down" "10 8 6" "12 8 5" 1 "" "only rises or only falls"
 CASE=drift check "the release would change elsewhere" "10 2 1" "10 8 6" 1 "" "more than the time limits"
+printf '#!/usr/bin/env bash\nexit 2\n' > "$work/bin/diff"; chmod +x "$work/bin/diff"
+check "the comparison itself fails" "3 2 1" "10 8 6" 1 "" "nothing was changed in this step"
+rm "$work/bin/diff"
 CASE=open check "the webhook no longer fails closed" "3 2 1" "10 8 6" 1 "gatekeeper 10" "no longer fails closed"
 CASE=wasopen check "the webhook did not fail closed before" "10 8 6" "10 8 6" 1 "" "no longer fails closed"
 CHART=gatekeeper-3.22.0 check "another Gatekeeper chart" "3 2 1" "10 8 6" 1 "" "installed Gatekeeper chart"

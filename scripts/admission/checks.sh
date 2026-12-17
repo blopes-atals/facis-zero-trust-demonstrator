@@ -90,13 +90,17 @@ admission_allowed_json() {
 
 # admission_timeouts: the live admission time limits, outermost first, as {webhook, provider,
 # requestTimeout}: the API server's on Gatekeeper's webhook and Gatekeeper's on the provider in seconds,
-# the provider's own as its argument holds it. webhook is null while the webhook is removed (break-glass).
+# the provider's own as its argument holds it. webhook is null while the webhook is removed (break-glass),
+# and provider while the Provider object, or its kind, is missing. Fails when one of them could not be read.
 admission_timeouts() {
-  local webhook provider deploy
+  local webhook provider="" deploy crd
   webhook=$(kubectl get validatingwebhookconfiguration gatekeeper-validating-webhook-configuration --ignore-not-found -o json) || return 1
-  provider=$(kubectl get providers.externaldata.gatekeeper.sh ztd-image-verifier -o json) || return 1
+  crd=$(kubectl get crd providers.externaldata.gatekeeper.sh --ignore-not-found -o name) || return 1
+  if [ -n "$crd" ]; then
+    provider=$(kubectl get providers.externaldata.gatekeeper.sh ztd-image-verifier --ignore-not-found -o json) || return 1
+  fi
   deploy=$(kubectl -n "$admission_ns" get deploy ztd-admission-provider -o json) || return 1
-  jq -en --argjson w "${webhook:-null}" --argjson p "$provider" --argjson d "$deploy" '
+  jq -en --argjson w "${webhook:-null}" --argjson p "${provider:-null}" --argjson d "$deploy" '
     {webhook: ([$w.webhooks[]? | select(.name == "validation.gatekeeper.sh") | .timeoutSeconds][0]),
      provider: $p.spec.timeout,
      requestTimeout: ([$d.spec.template.spec.containers[0].args[]? | select(startswith("--request-timeout=")) | sub("^[^=]*="; "")][0] // "1s")}'

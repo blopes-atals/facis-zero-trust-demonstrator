@@ -36,7 +36,7 @@
 # each shorter than the one before. On an installed zone they must be the limits it has, or nothing is
 # changed: scripts/admission/timeouts.sh changes them, in a safe order. With RESTORE=1 they are read only
 # where the snapshot has none: WEBHOOK_TIMEOUT when the webhook was removed before it was taken (break-glass),
-# and the first two when it is from before the limits were recorded.
+# PROVIDER_TIMEOUT when the Provider object was missing, and both when it is from before the limits were recorded.
 #
 # The standalone layout. A zone whose zone file sets admission.install has the umbrella layout
 # instead - one release gatekeeper of deployment/helm/ztd, installed by scripts/install-zone/install.sh -
@@ -106,15 +106,14 @@ if [ "$verifier_timeout" -ge "$provider_timeout" ] || [ "$provider_timeout" -ge 
   exit 2
 fi
 jq --argjson p "$provider_timeout" '.provider.timeoutSeconds = $p' "$provider_file" > "$provider_file.new" && mv "$provider_file.new" "$provider_file"
-if [ -n "$(kubectl -n gatekeeper-system get deploy ztd-admission-provider --ignore-not-found -o name)" ]; then
-  if installed=$(admission_timeouts 2>/dev/null); then
-    # A removed webhook has no limit to compare.
-    jq -e --argjson w "$webhook_timeout" --argjson p "$provider_timeout" --arg v "${verifier_timeout}s" \
-      '(.webhook // $w) == $w and .provider == $p and .requestTimeout == $v' <<<"$installed" >/dev/null ||
-      { echo "the installed time limits are $(jq -r '"\(.webhook), \(.provider), \(.requestTimeout)"' <<<"$installed") (webhook, provider, verifier), not $webhook_timeout, $provider_timeout, ${verifier_timeout}s; nothing was changed. Pass the installed ones, or change them first with scripts/admission/timeouts.sh" >&2; exit 2; }
-  else
-    echo "the installed time limits could not be read: not compared" >&2
-  fi
+provider_deploy=$(kubectl -n gatekeeper-system get deploy ztd-admission-provider --ignore-not-found -o name) ||
+  { echo "cannot tell whether the provider is installed; nothing was changed" >&2; exit 2; }
+if [ -n "$provider_deploy" ]; then
+  installed=$(admission_timeouts) || { echo "the installed time limits could not be read; nothing was changed" >&2; exit 2; }
+  # A removed webhook or Provider object has no limit to compare.
+  jq -e --argjson w "$webhook_timeout" --argjson p "$provider_timeout" --arg v "${verifier_timeout}s" \
+    '(.webhook // $w) == $w and (.provider // $p) == $p and .requestTimeout == $v' <<<"$installed" >/dev/null ||
+    { echo "the installed time limits are $(jq -r '"\(.webhook), \(.provider), \(.requestTimeout)"' <<<"$installed") (webhook, provider, verifier), not $webhook_timeout, $provider_timeout, ${verifier_timeout}s; nothing was changed. Pass the installed ones, or change them first with scripts/admission/timeouts.sh" >&2; exit 2; }
 fi
 
 # The webhook-scope post-renderer is a Helm plugin; it lives in this run's own Helm directory.

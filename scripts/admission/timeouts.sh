@@ -21,8 +21,8 @@
 #
 # A run that stopped half way is safe, and is continued, or undone, by running the script again; a release
 # whose last upgrade failed is completed. If Helm itself was killed, the release stays pending and Helm
-# refuses any upgrade: the script then says which rollback clears it. That rollback is safe, because two
-# revisions in a row differ in one limit.
+# refuses any upgrade. If that upgrade changed only time limits, the script prints the rollback that clears it;
+# if it changed anything else, such as the trusted keys, a rollback would undo that, so it only says so.
 #
 # The limits are cluster-wide: they hold for every namespace labelled facis.ztd/admission-proof=true.
 # Only the verifier's limit restarts pods, the provider's, which empties both replicas' caches.
@@ -48,7 +48,7 @@ limits() {
   local t verifier
   t=$(admission_timeouts) || return 1
   verifier=$(jq -r '.requestTimeout | capture("^(?<n>[0-9]+)s$").n' <<<"$t" 2>/dev/null) || return 1
-  jq -er --arg v "$verifier" 'select(.webhook != null) | "\(.webhook) \(.provider) \($v)"' <<<"$t"
+  jq -er --arg v "$verifier" 'select(.webhook != null and .provider != null) | "\(.webhook) \(.provider) \($v)"' <<<"$t"
 }
 
 if [ "${1:-}" = show ] && [ $# -eq 1 ]; then
@@ -76,15 +76,32 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 admission_helm_home "$work/helm"
 
+# differences <file> <file>: the lines that differ; fails when they could not be compared.
+differences() {
+  local status=0
+  diff "$1" "$2" > "$work/diff" || status=$?
+  [ "$status" -le 1 ] || return 1
+  grep '^[<>]' "$work/diff" || true
+}
 # The status of a release's last revision: deployed or failed. Any other is an upgrade that is running, or
 # that was killed.
 status() {
-  local history last deployed
+  local history last deployed number changes
   history=$(helm history "$1" -n "$admission_ns" -o json) || die "the history of release $1 could not be read"
   last=$(jq -r '.[-1].status' <<<"$history")
   case "$last" in deployed | failed) echo "$last"; return ;; esac
+  number=$(jq -r '.[-1].revision' <<<"$history")
   deployed=$(jq -r '[.[] | select(.status == "deployed") | .revision][-1] // empty' <<<"$history")
-  die "release $1 is $last. If no Helm command is running on it, clear it with: helm rollback $1 ${deployed:-<last good revision>} -n $admission_ns --no-hooks --wait; then run this again"
+  [ -n "$deployed" ] || die "release $1 is $last and has no deployed revision; nothing was changed"
+  if ! { helm get manifest "$1" -n "$admission_ns" --revision "$deployed" > "$work/deployed" &&
+    helm get manifest "$1" -n "$admission_ns" --revision "$number" > "$work/last" &&
+    [ -s "$work/deployed" ] && [ -s "$work/last" ] && changes=$(differences "$work/deployed" "$work/last"); }; then
+    die "release $1 is $last, and what revision $number changes could not be read; nothing was changed"
+  fi
+  if [ -n "$changes" ] && grep -qvE '^[<>] +(timeoutSeconds: [0-9]+|timeout: [0-9]+|- --request-timeout=[0-9]+s)$' <<<"$changes"; then
+    die "release $1 is $last, and its revision $number changes more than the time limits: a rollback to $deployed would undo that too, for example a removed key. Find out what that upgrade was and finish it first; nothing was changed"
+  fi
+  die "release $1 is $last. If no Helm command is running on it, clear it with: helm rollback $1 $deployed -n $admission_ns --no-hooks --wait; then run this again"
 }
 gatekeeper_status=$(status gatekeeper)
 admission_status=$(status admission)
@@ -121,7 +138,7 @@ only_limits() {
   helm get manifest "$release" -n "$admission_ns" | sed '/^[[:space:]]*$/d' > "$work/installed" || return 1
   upgrade "$release" --dry-run=server -o json | jq -er .manifest | sed '/^[[:space:]]*$/d' > "$work/next" || return 1
   [ -s "$work/installed" ] && [ -s "$work/next" ] || return 1
-  changes=$(diff "$work/installed" "$work/next" | grep '^[<>]' || true)
+  changes=$(differences "$work/installed" "$work/next") || return 1
   [ -n "$changes" ] || { echo "      no change to the release's objects"; return; }
   if grep -qvE "$allowed" <<<"$changes"; then
     echo "the $release upgrade would change more than the time limits; compare the installed $release release with this checkout" >&2

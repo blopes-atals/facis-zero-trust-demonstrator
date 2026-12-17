@@ -40,7 +40,8 @@ Only the verifier's step restarts pods, the provider's two. **Their caches start
 restart nothing.
 
 The comparison is with the release, not with the live objects. An edit made past Helm, such as a trusted key
-removed by hand, is not seen and may be reverted; step 3 looks for one first.
+removed by hand, is not seen and may be reverted. Step 3 looks for one first, in both releases. It shows a value
+that was changed or removed by hand, but not a field that was added to a live object.
 
 ## Read from the zones
 
@@ -116,7 +117,7 @@ for p in $(kubectl -n gatekeeper-system get pods -l app.kubernetes.io/name=ztd-a
   kubectl -n gatekeeper-system port-forward "$p" 19090:9090 >/dev/null & f=$!; sleep 3
   if kill -0 "$f"; then curl -sf http://127.0.0.1:19090/metrics > "$out/metrics-$(date -u +%H%M%S)-${p##*/}"; fi; kill "$f"; wait "$f" 2>/dev/null
 done
-grep -E '^[a-z_]*(cache_(hits|misses)_total |system_errors_total |_seconds_(sum|count))' "$out"/metrics-*
+grep -E '^[a-z_]*(cache_(hits|misses)_total |system_errors_total |verdicts_total|_seconds_(sum|count))' "$out"/metrics-*
 ```
 
 The path to the registry: 16 requests in a row, as many as one verification makes, from a pod in a namespace
@@ -131,12 +132,15 @@ This gives the cost of a request, not of a verification. The verification itself
 command is interrupted, remove the pod: `kubectl -n default delete pod ztd-registry-latency`.
 
 **A time-out is not remembered** can only be shown now, while the 1 s limit still causes one on a provider that
-stays up. With the signed pod manifest and `--dry-run=server`, and the metrics before and after each request:
+stays up. A stored refusal would last 30 s, so the repeat must come **within 30 s of the time-out**: keep one port-forward
+open to each replica, on two local ports, instead of the loop above. With the signed pod manifest and
+`--dry-run=server`, and both replicas' metrics before and after each request:
 
 1. Send it until the answer is `verification did not finish within 1s`. The replica whose
-   `system_errors_total` rose by one is the one that timed out.
+   `ztd_admission_verdicts_total{code="ADM-PROVIDER-DOWN"}` rose is the one that timed out.
 2. Wait 10 s, then send it again until that same replica answers (its `cache_hits_total` rises by one). The answer must be
-   admitted. A stored time-out would be refused.
+   admitted. A stored time-out would be refused. If that took more than 30 s from the time-out, the sample proves
+   nothing: wait 5 minutes for the caches to expire and start again.
 
 In the code, `ADM-PROVIDER-DOWN` is never put in the cache, and the test
 `TestSlowVerificationCompletesDetached` covers a request that times out.
@@ -144,12 +148,14 @@ In the code, `ADM-PROVIDER-DOWN` is never put in the cache, and the test
 ### 3. Raise (needs approval: changes the zone)
 
 ```bash
-helm get manifest admission -n gatekeeper-system | kubectl diff -n gatekeeper-system -f -    # must print nothing
+for r in gatekeeper admission; do    # must print nothing
+  helm get manifest "$r" -n gatekeeper-system | kubectl diff -n gatekeeper-system -f -
+done
 DRY_RUN=1 scripts/admission/timeouts.sh 10 8 6    # must list only time limits
 scripts/admission/timeouts.sh 10 8 6
 ```
 
-The first two commands send server-side dry runs, which store nothing.
+The loop and the `DRY_RUN=1` command send server-side dry runs, which store nothing.
 
 ### 4. Validate (needs approval: server dry-runs, port-forward, one interruption of the provider)
 
@@ -163,14 +169,19 @@ created. Read both replicas' metrics, as in step 2, before and after each reques
 | 3 | Provider failure | Scale the provider to 0, wait until its pods are gone (`kubectl wait --for=delete`), send both pods, scale back to 2 and wait for the rollout | Both refused with `ADM-PROVIDER-DOWN`, within 10 s, and not with `ADM-UNSIGNED` |
 | 4 | Recovery | After check 3, send both pods again | Signed admitted, unsigned refused with `ADM-UNSIGNED` |
 | 5 | Latency | At least 10 cold samples per replica from check 1 | The slowest is below the verifier's limit with a margin |
-| 6 | Many cold images at once | Right after check 3, when both caches are empty, run the command below the table | Every object accepted. The slowest answer is the one that counts for the final values |
+| 6 | Many cold images at once | Right after check 3 and **before check 4**, while both caches are empty, run the command below the table. Read both replicas' metrics just before and just after | Every object accepted, with `cache_misses_total` at 0 on both replicas before and above 0 after. The slowest answer is the one that counts for the final values |
 | 7 | Audit | Read the next 30 minutes of audits | No `ADM-PROVIDER-DOWN`, and the length of a cold audit is known |
 
 ```bash
-kubectl -n ztd-m3-b get pods,deploy,ds,rs -o name | xargs -P 30 -I{} sh -c 'a=$(date +%s)
+kubectl -n ztd-m3-b get pods,deploy,ds -o name | xargs -P 30 -I{} sh -c 'a=$(date +%s)
   r=$(kubectl -n ztd-m3-b annotate "{}" ztd-check=1 --overwrite --dry-run=server -o name 2>&1); echo "$(( $(date +%s) - a )) s $r"' | sort -n
 ```
 
+- Check 6 sends about 20 updates at once to the zone's own namespace. For those seconds a real admission there can be
+  delayed or refused. Old ReplicaSets are left out: their images are no longer in use and may not verify.
+- If a miss was already counted before check 6, an audit (every 60 s) came first and the run was not cold: repeat from
+  check 3. An object refused with `did not finish within 6s` shows only that 6 s is too short, not how long
+  the verification needs.
 - A sample counts only if no audit ran meanwhile, that is, if the two replicas' `_seconds_count` rose by one in all.
 - The buckets of the histogram end at 2 s. Above that only `_seconds_sum` tells the time. It is printed with six
   significant digits, so take the samples soon after the provider restarted.
@@ -197,10 +208,13 @@ A run that stopped half way is safe, because the order holds after each step:
 - **An upgrade failed** (for example, the pods were not ready in 5 minutes): run the script again, in either direction.
   It completes the failed release, also when the limit itself is already in place.
 - **Helm was killed or lost the connection** and the release stays `pending-upgrade`: Helm refuses every upgrade. The
-  script stops and prints the one `helm rollback` that clears it. Make sure first that no Helm command is
-  still running. That rollback undoes a single limit, so the order holds. Then run the script again.
+  script stops. If that upgrade changed only time limits, it prints the one `helm rollback` that clears it, and the
+  order holds after it. Make sure first that no Helm command is still running; then run the script again. If
+  the upgrade changed anything else, the script prints no rollback, because it could bring back a removed
+  trusted key: find out what it was and finish it first.
 - **The webhook was removed** (break-glass) while the limits are raised: `install.sh` with `RESTORE=1` needs
-  `WEBHOOK_TIMEOUT=10`. Until it runs, the zone has no admission control.
+  `WEBHOOK_TIMEOUT=10`. Until it runs, the zone has no admission control. If the Provider object was removed,
+  it needs `PROVIDER_TIMEOUT=8` in the same way.
 
 ## Risks
 
@@ -246,8 +260,11 @@ chart, 17 December 2026. It shows that the steps work, **not** the zone's latenc
 | Lower to 3, 2, 1 | Three upgrades in the inverse order |
 | Verifier step recorded as failed, then the script again | The release is completed, limits 10, 8, 6 |
 | Helm killed during the verifier's step and during the webhook's | The script stops and names the rollback; after it, both directions work |
+| Helm killed during an upgrade that also changed the trusted repositories | The script stops and names no rollback |
 | Webhook removed, then `install.sh` with `RESTORE=1` | Refused without `WEBHOOK_TIMEOUT`; with `WEBHOOK_TIMEOUT=10` the limits are 10, 8, 6 |
-| `install.sh` on the raised zone with the default limits, one limit missing, or an old snapshot | Refused, nothing changed |
+| `install.sh` on the raised zone with the default limits, one limit missing, an old snapshot, or limits that cannot be read | Refused, nothing changed |
+| Provider object deleted, then `install.sh` with `RESTORE=1` | Refused without `PROVIDER_TIMEOUT`; with `PROVIDER_TIMEOUT=8` the limits are 10, 8, 6 |
+| Both releases compared with the live objects, then again with the webhook's `failurePolicy` edited by hand | Nothing printed; the edit is printed |
 | The commands for the metrics, the comparison with the live objects and check 6 | They work (check 6 with two pods only) |
 
 Not rehearsed: which replica answered, a cold audit, many cold images at once, and a verification longer than
