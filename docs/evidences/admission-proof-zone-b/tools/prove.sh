@@ -10,6 +10,7 @@
 # The record holds selected fields only: no address, no Secret, no token.
 set -uo pipefail
 umask 077
+export LC_ALL=C    # text is matched byte by byte: in another locale grep can drop a line that holds an invalid byte
 NS=ztd-m3-b
 CLUSTER_UID=a39ae8ea-ac02-4aec-9c13-cda127b17e2d   # zone B's kube-system namespace
 TRUST_DOMAIN=zone-b.trust.facis.cloud
@@ -196,13 +197,24 @@ else
 fi
 
 # kubectl sends a create again by itself when the API server answers 5xx with Retry-After, and shows only the
-# last answer. These two log modules show every request, so that attempt() can count them. Only a whole record of
-# one request counts; whatever else holds a piece of that log (LOG_PIECE) means that the count is not known.
+# last answer. These two log modules show every request, so that attempt() can count them. The output must be whole
+# records of one request each, then the answer. A piece of that log (LOG_PIECE) in the answer, or a byte that is not
+# printable ASCII, means that the count is not known.
 LOG='--vmodule=round_trippers=6,with_retry=6'
-RECORD='^I[0-9]{4} [0-9:.]+ +[0-9]+ round_trippers\.go:[0-9]+\] "Response" verb="[A-Z]+" url="[^" ]+" status="[^"]*" milliseconds=[0-9]+$'
+RECORD='^I[0-9]{4} [0-9:.]+ +[0-9]+ round_trippers\.go:[0-9]+\] "Response" verb="(GET|POST)" url="https://([^]"/: []+|\[[0-9a-f:]+\])(:[0-9]+)?/[^": ]*" status="[^"]*" milliseconds=[0-9]+$'
 LOG_PIECE='round_trippers|with_retry|Retry-After|"Response"|verb="|milliseconds='
-log=$(k "$LOG" get ns "$NS" -o name 2>&1)
-if grep -E "$RECORD" <<<"$log" | grep -q ' verb="GET" .* status="200 OK"' && ! grep -vE "$RECORD" <<<"$log" | grep -qE "$LOG_PIECE"; then
+readable() { case "$1" in *[!\ -~$'\n\t']*) return 1 ;; esac; }
+# split_output <output>: sets records (the whole records it begins with) and answer (all that follows them).
+split_output() {
+  local line
+  records="" answer=""
+  while IFS= read -r line; do
+    if [ -z "$answer" ] && [[ "$line" =~ $RECORD ]]; then records+="$line"$'\n'; else answer+="$line"$'\n'; fi
+  done <<<"$1"
+  answer=${answer%$'\n'}
+}
+log=$(k "$LOG" get ns "$NS" -o name 2>&1); split_output "$log"
+if readable "$log" && [ "$answer" = "namespace/$NS" ] && grep -q ' verb="GET" .* status="200 OK"' <<<"$records"; then
   pass "this kubectl shows the requests it sends"
 else
   fail "this kubectl does not show the requests it sends, or not in the known form"
@@ -239,17 +251,22 @@ stored_or_not() {
   [ "$sent" = 1 ] || return 1
   [[ "$2" != *$'\n'* ]] && grep -qE '^Error from server (\((Forbidden|Invalid|BadRequest|AlreadyExists)\)|\(InternalError\): .*failed calling webhook)' <<<"$2"
 }
-# count_requests <exit status>: from the output raw, sets answer (what is not a whole record of a request) and sent:
-# "1" only when the log is whole, holds one POST, and that POST's HTTP status is the one of the answer.
+# The first words of an answer of kubectl.
+KNOWN='(Error from server |The Pod "|Unable to connect to the server: |The connection to the server |error: |(Get|Post) "https://)'
+# count_requests <exit status> <pod name>: from the output raw, sets answer and sent: "1" only when the log is whole,
+# holds one POST, that POST's HTTP status is the one of the answer, and the answer to a success is the pod's name.
 count_requests() {
-  local posts code want=""
-  answer=$(grep -vE "$RECORD" <<<"$raw")
-  posts=$(grep -E "$RECORD" <<<"$raw" | grep ' verb="POST" ')
+  local records want=""
+  split_output "$raw"
+  posts=$(grep -E "$RECORD" <<<"$raw" | grep ' verb="POST" ')    # also those after the answer began, for the message
   sent=$(grep -c . <<<"$posts")
+  if ! readable "$raw"; then sent="$sent, unreadable log"; return; fi
   if grep -q 'Retry-After' <<<"$answer"; then sent="$sent, sent again by kubectl"; return; fi
   if grep -qE "$LOG_PIECE" <<<"$answer"; then sent="$sent, incomplete log"; return; fi
   [ "$sent" = 1 ] || return
-  code=$(sed -E 's/.* status="([^"]*)" milliseconds=[0-9]+$/\1/' <<<"$posts")
+  if ! grep -qE "/api/v1/namespaces/$NS/pods(\?[^\"]*)?\" status=" <<<"$posts"; then sent="1, for another address"; return; fi
+  if [ "$1" -eq 0 ] && [ "$answer" != "pod/$2" ]; then sent="1, with more than the pod's name"; return; fi
+  code=$(sed -nE 's/.* status="([0-9]{3})( [^"]*)?" milliseconds=[0-9]+$/\1/p' <<<"$posts")    # never the server's text
   if [ "$1" -eq 0 ]; then want=201
   else case "$answer" in
     'Error from server (Forbidden)'*) want=403 ;;
@@ -258,7 +275,14 @@ count_requests() {
     'Error from server (AlreadyExists)'*) want=409 ;;
     'Error from server (InternalError)'*) want=500 ;;
   esac; fi
-  [ -z "$want" ] || [ "${code%% *}" = "$want" ] || sent="1, with another answer (HTTP ${code:-none})"
+  [ -z "$want" ] || [ "$code" = "$want" ] || sent="1, with another answer (HTTP ${code:-none})"
+}
+# For the record: a line that is no known part of an answer may be a piece of the log, with a host that mask() cannot see.
+only_known() {
+  local line
+  while IFS= read -r line; do
+    if readable "$line" && [[ "$line" =~ ^($KNOWN|\[ztd-|Warning:\ |pod/) ]] && ! grep -qE "$LOG_PIECE" <<<"$line"; then echo "$line"; else echo "<a line of ${#line} bytes that is not a known answer>"; fi
+  done <<<"$1"
 }
 # attempt signed|unsigned <pod name>: sends the create and sets result to
 #   created    the pod is in the API server with this run's annotation, whatever the answer was
@@ -272,13 +296,13 @@ count_requests() {
 NO_VERDICT='^Error from server (\(Forbidden\): error when creating "STDIN": admission webhook "validation\.gatekeeper\.sh" denied the request: \[ztd-verified-images\] ADM-PROVIDER-DOWN: (verification did not finish within [0-9.]+m?s|verification still in progress; retry|verification capacity exhausted|too many verifications in progress)'
 NO_VERDICT+='|\(InternalError\): error when creating "STDIN": Internal error occurred: failed calling webhook "validation\.gatekeeper\.sh": (failed to call webhook: Post "https://[^" ]+": )?(context deadline exceeded|dial tcp [^ ]+: connect: connection refused))$'
 attempt() {
-  local n=1 raw answer status sent
+  local n=1 raw answer status sent posts code
   asked="$asked $2"
   while :; do
     sending=$1
     raw=$(sed "s/RUN/$run/" "$manifests/pod-$1.yaml" | k "$LOG" create -o name -f - 2>&1); status=$?
-    count_requests "$status"
-    printf '%s attempt %s requests %s exit %s\n%s\n' "$(now)" "$n" "$sent" "$status" "$(mask <<<"$answer")" >> "$out/$1-create.txt"
+    count_requests "$status" "$2"
+    printf '%s attempt %s requests %s exit %s\n%s\n' "$(now)" "$n" "$sent" "$status" "$(only_known "$answer" | mask)" >> "$out/$1-create.txt"
     stored_or_not "$status" "$answer" || eval "due_$1=$((SECONDS + SETTLE))"
     sending=""
     look "$2"
@@ -288,7 +312,14 @@ attempt() {
     if [ "$1" = unsigned ] && [ "$status" -eq 0 ]; then result=created; return; fi
     result=unknown
     case "$found" in
-      own) [ "$status" -eq 0 ] || note "      $1: the create's answer was lost; the pod has this run's annotation"
+      own) if [ "$status" -ne 0 ]; then
+          # Lost means no HTTP status at all: any other answer contradicts a single create that stored the pod.
+          if [[ "$sent" = 1 && "$posts" == *' status="" '* && "$answer" != *$'\n'* && "$answer" =~ ^$KNOWN ]]; then
+            note "      $1: the create's answer was lost; the pod has this run's annotation"
+          else
+            sent="$sent, with an answer that is not a lost one"
+          fi
+        fi
         [ "$sent" = 1 ] || doubt "$1: the pod exists, but not shown to come from a single create (requests: $sent)"
         result=created; return ;;
       foreign) note "      $1: a pod with this name exists and is not this run's"; return ;;
