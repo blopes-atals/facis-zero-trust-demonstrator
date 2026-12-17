@@ -62,6 +62,12 @@ case "$args" in
           mixed) deny "$unsigned"$'\n''Get "https://api.zone.example.test:443/x": net/http: request timed out' ;;
           mixeddown) deny "$down"$'\n'"$unsigned" ;;
           warned) deny "$unsigned"$'\n''Warning: something else' ;;
+          ghost) ! once ghost || { echo created; exit 0; } ;;                   # created, yet not found; then the refusal
+          mixedthen) ! once mixed || deny "$unsigned"$'\n''Get "https://api.zone.example.test:443/x": net/http: request timed out' ;;    # then the whole refusal
+          mixedlate) if once mixed; then (sleep 3; echo "uid-u $id" > "$STATE/unsigned") > /dev/null 2>&1 &    # the same, and the pod is stored later
+            deny "$unsigned"$'\n''Get "https://api.zone.example.test:443/x": net/http: request timed out'; fi ;;
+          lostthen) ! once lost || lost ;;
+          existsthen) ! once exists || exists ;;                                # the name exists, yet not found; then the refusal
           cold) once cold && deny "$down" ;;
         esac
         deny "$unsigned" ;;
@@ -149,10 +155,14 @@ try lost 0 0 "the create's answer was lost; the pod has this run's annotation"
 try admitted 1 0 'unsigned pod admitted'
 try late 1 0 'unsigned pod admitted'
 try appears 1 0 'an unsigned pod of this run exists' 8    # seen only at clean-up
+try mixedlate 1 0 'an unsigned pod of this run exists' 8
+try ghost 1 0 'unsigned pod admitted'
 try servertimeout 1 0 'an unsigned pod of this run exists' 8
 try mesh 1 0 'refused for another reason'
 try otherimage 1 0 'refused for another reason'
 # No whole, single and confirmed refusal: INCONCLUSIVE.
+# An unclear answer is not cleared by the whole refusal that a later attempt would get.
+for c in mixedthen lostthen existsthen; do try "$c" 3 0 'not sent again'; done
 for c in down webhook network refusedconn two both mixed mixeddown warned; do try "$c" 3 0 'no verdict on the unsigned pod, or a mixed answer'; done
 try unread 3 0 'LEFT BEHIND, or could not be read'
 # Another's pod under this run's name, after a lost answer, at an interruption or just before the deletion: it stays.
@@ -182,6 +192,9 @@ for c in cluster:'not zone B' trustdomain:'trust domain of the mesh: expected' i
   onereplica:"replicas desired/ready: expected '2/2', read '1/1'" halfready:"replicas desired/ready: expected '2/2', read '2/1'" endpoint:"ready endpoints of the provider's Service: expected '2', read '1'"; do
   try "${c%%:*}" 1 0 "${c#*:}"
   [ ! -e "$work/state-${c%%:*}/sent" ] || wrong "${c%%:*}: a create was sent"
+done
+for c in ghost mixedthen lostthen existsthen; do
+  [ "$(grep -c -- '-unsigned-' "$work/state-$c/sent")" -eq 1 ] || wrong "$c: the unsigned create was sent again"
 done
 for c in openssl badkey; do [ ! -e "$work/record-$c/trust.json" ] || wrong "$c: a fingerprint was recorded"; done
 for c in foreign lateforeign foreignint; do

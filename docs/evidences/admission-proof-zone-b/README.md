@@ -74,8 +74,8 @@ differs.
 No workload, label, policy or release is changed. A pod is the run's own only when its annotation holds the
 run's id. The script reads that before it deletes, and the deletion names the pod's UID, so the API server
 refuses it for any other pod. During the clean-up it ignores signals; if the API server does not answer, this
-can take several minutes. A create that got no answer is waited for, 40 s after the command ended, before its
-pod is recorded as gone.
+can take several minutes. A create whose answer does not settle whether the pod was stored is waited for, 40 s
+after the command ended, before its pod is recorded as gone.
 
 | Verdict | Exit | Meaning |
 |---|---|---|
@@ -109,10 +109,15 @@ A `Conflict` answer means that the pod is another one: leave it. At the end the 
 Do not run it while other work changes zone B: the script compares the namespace's other pods before and
 after, and a restart caused elsewhere fails the proof.
 
-A request that ends in `ADM-PROVIDER-DOWN`, a webhook failure or a time-out is sent again, up to six
-times. The refusal counts only when the last answer is, whole, the expected one: Gatekeeper's denial by
-`ztd-verified-images`, with `ADM-UNSIGNED`, for the unsigned image, and nothing else; and when the API server
-then answers `NotFound` for the pod. One more line in the answer makes the run inconclusive.
+A create refused only because the verifier or the webhook did not answer (`ADM-PROVIDER-DOWN`, a failed
+webhook call) is sent again, up to six times. The refusal counts only when the answer is, whole, the expected
+one: Gatekeeper's denial by `ztd-verified-images`, with `ADM-UNSIGNED`, for the unsigned image, and nothing
+else; and when the API server then answers `NotFound` for the pod.
+
+For the unsigned pod no other answer is sent again, because a later refusal would hide it. A create that
+succeeds is a `FAIL`, even if the pod is then not found. An unclear answer (one more line, a lost answer, a
+server time-out, a pod that cannot be read) makes the run `INCONCLUSIVE`, or a `FAIL` if the pod appears
+during the clean-up.
 
 ## Record
 
@@ -163,10 +168,11 @@ Where the live zone differs from this repository:
 
 ## What is tested, and what is not yet
 
-`tools/prove_test.sh` runs the script against a simulated `kubectl`, with no cluster: 51 cases. Five may pass:
+`tools/prove_test.sh` runs the script against a simulated `kubectl`, with no cluster: 56 cases. Five may pass:
 normal; a time-out followed by the refusal; a create whose answer was lost; a deletion that worked at the
 second try; one failed read of the signed pod. Among the others: an admitted unsigned pod; time-outs only; the
-refusal followed by a time-out or any other line; another's pod that takes the name after a lost answer, at an
+refusal followed by a time-out or any other line; a create that succeeded but is not found, or an unclear
+answer, each followed by the expected refusal; another's pod that takes the name after a lost answer, at an
 interruption or just before the deletion (it stays); this run's own pod stored after an interruption (it is
 deleted); one replica, one ready replica or one ready endpoint; a key that does not decode.
 

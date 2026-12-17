@@ -136,6 +136,7 @@ trap interrupted INT TERM HUP
 # --- The state the proof relies on (reads) ---
 changed=$(git -C "$repo" status --porcelain -- "$here" "$manifests" "$key" 2>/dev/null)
 note "mode $mode, run $run, namespace $NS, commit $(git -C "$repo" rev-parse HEAD 2>/dev/null || echo unknown)${changed:+, with uncommitted changes to the script, the manifests or the key}"
+[ "$mode" = check ] || note "up to $TRIES tries, $PAUSE s apart; an unclear create is waited for $SETTLE s"
 expect "cluster (kube-system UID)" "$(k get ns kube-system -o json 2>/dev/null | jq -r '.metadata.uid')" "$CLUSTER_UID"
 [ "$failures" -eq 0 ] || { note "VERDICT FAIL: not zone B, or not reachable; nothing else was read"; exit 1; }
 expect "trust domain of the mesh" "$(k -n istio-system get configmap istio -o json 2>/dev/null | jq -r '.data.mesh' | awk '$1 == "trustDomain:" {print $2}' | tr -d '"')" "$TRUST_DOMAIN"
@@ -228,17 +229,23 @@ stored_or_not() {
 #   refused    no pod, and the whole answer is the expected refusal
 #   other      no pod, and the API server refused it for something else
 #   unknown    a mixed answer, no verdict, or a create that could not be confirmed
-# A time-out or an unreachable verifier proves nothing: the request is sent again, up to TRIES times.
+# A refusal because the verifier or the webhook did not answer proves nothing: the request is sent again, up to
+# TRIES times. For the unsigned pod that is the only answer sent again. A create that succeeded is final,
+# whatever the read says, and an unclear one stays unclear: a later refusal would not undo either.
 attempt() {
-  local n=1 answer status
+  local n=1 answer status again
   asked="$asked $2"
   while :; do
     sending=$1
     answer=$(sed "s/RUN/$run/" "$manifests/pod-$1.yaml" | k create -o name -f - 2>&1); status=$?
     printf '%s attempt %s exit %s\n%s\n' "$(now)" "$n" "$status" "$(mask <<<"$answer")" >> "$out/$1-create.txt"
     stored_or_not "$status" "$answer" || eval "due_$1=$((SECONDS + SETTLE))"
-    sending=""
+    sending=""; again=0
     look "$2"
+    if [ "$status" -eq 0 ] && [ "$found" = absent ]; then
+      note "      $1: the create succeeded, but the pod is not found"; eval "due_$1=$((SECONDS + SETTLE))"
+    fi
+    if [ "$1" = unsigned ] && [ "$status" -eq 0 ]; then result=created; return; fi
     case "$found" in
       own) [ "$status" -eq 0 ] || note "      $1: the create's answer was lost; the pod has this run's annotation"
         result=created; return ;;
@@ -247,11 +254,17 @@ attempt() {
       absent)
         if [ "$status" -eq 0 ]; then result=unknown
         elif [ "$answer" = "$REFUSED" ]; then result=refused; return
-        elif grep -qE 'ADM-PROVIDER-DOWN|InternalError|failed calling webhook|context deadline exceeded|[Tt]imeout|timed out|connection re|was refused|EOF' <<<"$answer"; then result=unknown
+        elif grep -qE 'ADM-PROVIDER-DOWN|InternalError|failed calling webhook|context deadline exceeded|[Tt]imeout|timed out|connection re|was refused|EOF' <<<"$answer"; then
+          result=unknown
+          if stored_or_not "$status" "$answer" && grep -qE 'ADM-PROVIDER-DOWN|failed calling webhook' <<<"$answer" \
+            && ! grep -qF 'ADM-UNSIGNED' <<<"$answer"; then again=1; fi
         elif grep -qF 'ADM-UNSIGNED' <<<"$answer" && grep -qF "$unsigned_image" <<<"$answer"; then result=unknown; return
         elif grep -qE '^Error from server \((Forbidden|Invalid|BadRequest)\)' <<<"$answer"; then result=other; return
         else result=unknown; fi ;;
     esac
+    if [ "$1" = unsigned ] && [ "$again" -eq 0 ]; then
+      note "      $1: unclear answer (attempt $n), not sent again"; return
+    fi
     [ "$n" -lt "$TRIES" ] || return
     note "      $1: no verdict (attempt $n), sent again"; n=$((n + 1)); sleep "$PAUSE"
   done
