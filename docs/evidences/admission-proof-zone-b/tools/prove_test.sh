@@ -22,7 +22,10 @@ STUB
 cat > "$work/bin/kubectl" <<'STUB'
 #!/usr/bin/env bash
 args="$*"
-nf() { echo 'Error from server (NotFound): pods not found' >&2; exit 1; }
+nf() { [[ "$args" =~ ztd-admission-proof-(un)?signed-[a-z0-9-]+ ]]; echo "Error from server (NotFound): pods \"${BASH_REMATCH[0]}\" not found" >&2; exit 1; }
+request() { # what kubectl logs with --vmodule for one request
+  [[ "$args" != *"--vmodule=round_trippers=6,with_retry=6 "* ]] || echo "I1217 01:02:03.000004 5 round_trippers.go:632] \"Response\" verb=\"$1\" url=\"https://api.zone.example.test:443/x\" status=\"$2\" milliseconds=4" >&2
+}
 denied='Error from server (Forbidden): error when creating "STDIN": admission webhook "validation.gatekeeper.sh" denied the request: '
 deny() { printf '%s%s\n' "$denied" "$1" >&2; exit 1; }
 exists() { echo 'Error from server (AlreadyExists): error when creating "STDIN": pods already exists' >&2; exit 1; }
@@ -42,9 +45,19 @@ case "$args" in
   *" create -o name -f -"*)
     body=$(cat); id=$(awk '$1 == "facis.ztd/admission-proof-run:" {gsub("\"", "", $2); print $2}' <<<"$body")
     name=$(awk '$1 == "name:" {print $2; exit}' <<<"$body"); echo "$name $id" >> "$STATE/sent"
+    case "$CASE-$name" in
+      resent-*-unsigned-*|resentdown-*-unsigned-*) request POST '504 Gateway Timeout'    # kubectl itself sends it again
+        echo 'I1217 01:02:03.000005 5 with_retry.go:234] "Got a Retry-After response" delay="1s" attempt=1 url="https://api.zone.example.test:443/x"' >&2 ;;
+    esac
+    [ "$CASE" != nolog ] || [[ "$name" != *-unsigned-* ]] || args=""    # the create's request is not logged
+    request POST '-'
     case "$name" in
       "ztd-admission-proof-unsigned-$id")
         case "$CASE" in
+          downlost) ! once down || deny "$down"$'\n''Get "https://api.zone.example.test:443/x": net/http: request timed out' ;;
+          ghostlate) if once late; then (sleep 3; echo "uid-u $id" > "$STATE/unsigned") > /dev/null 2>&1 & echo created; exit 0; fi ;;    # created, found only later
+          resentdown) deny "$down" ;;
+          otherhook) echo 'Error from server (Forbidden): error when creating "STDIN": admission webhook "x.example" denied the request: failed calling webhook "y"' >&2; exit 1 ;;
           admitted) echo "uid-u $id" > "$STATE/unsigned"; echo created; exit 0 ;;
           down) deny "$down" ;;
           webhook) echo 'Error from server (InternalError): error when creating "STDIN": Internal error occurred: failed calling webhook "validation.gatekeeper.sh": context deadline exceeded' >&2; exit 1 ;;
@@ -73,6 +86,8 @@ case "$args" in
         deny "$unsigned" ;;
       "ztd-admission-proof-signed-$id")
         case "$CASE" in
+          signedghost) ! once ghost || { echo created; exit 0; } ;;    # created, yet not found; then created
+          signedmixed) ! once mixed || deny "$down"$'\n'"[ztd-verified-images] ADM-UNSIGNED: no valid signature by a trusted key for $R/fixtures/app@$F" ;;
           refused) deny "[ztd-verified-images] ADM-UNSIGNED: no valid signature by a trusted key for $R/fixtures/app@$F" ;;
           lost) if once lost; then echo "uid-s $id" > "$STATE/signed"; lost; fi; exists ;;
           foreign) if once lost; then echo "uid-f other" > "$STATE/signed"; lost; fi; exists ;;       # the answer is lost, then another's pod has the name
@@ -106,7 +121,8 @@ case "$args" in
     printf '{"metadata":{"name":"s","uid":"%s","annotations":{"facis.ztd/admission-proof-run":"%s"}},"spec":{"initContainers":[{"name":"istio-proxy","image":"%s/proxy-runtime@sha256:%s"}],"containers":[{"name":"app","image":"%s/fixtures/app@%s"}]},"status":{"phase":"Running","initContainerStatuses":[{"name":"istio-proxy","imageID":"p@sha256:%s","ready":true,"started":true,"state":{"running":{}}}],"containerStatuses":[{"name":"app","imageID":"a@%s","ready":true,"started":true,"state":{"running":{}}}]}}\n' "$uid" "$id" "$R" "$side" "$R" "$F" "$side" "$run"; exit 0 ;;
   *"get ns kube-system"*) uid=a39ae8ea-ac02-4aec-9c13-cda127b17e2d; [ "$CASE" != cluster ] || uid=other
     echo "{\"metadata\":{\"uid\":\"$uid\"}}"; exit 0 ;;
-  *"get ns ztd-m3-b"*) echo '{"metadata":{"name":"ztd-m3-b","uid":"n","labels":{"facis.ztd/admission-proof":"true","istio-injection":"enabled"}}}'; exit 0 ;;
+  *"get ns ztd-m3-b"*) [ "$CASE" = quiet ] || request GET '200 OK'
+    echo '{"metadata":{"name":"ztd-m3-b","uid":"n","labels":{"facis.ztd/admission-proof":"true","istio-injection":"enabled"}}}'; exit 0 ;;
   *"get configmap istio "*) td=zone-b.trust.facis.cloud; [ "$CASE" != trustdomain ] || td=zone-b.trust.invalid
     jq -n --arg m "accessLogFile: x"$'\n'"trustDomain: $td" '{data: {mesh: $m}}'; exit 0 ;;
   *validatingwebhookconfiguration*) echo '{"webhooks":[{"name":"validation.gatekeeper.sh","failurePolicy":"Fail"}]}'; exit 0 ;;
@@ -157,12 +173,16 @@ try late 1 0 'unsigned pod admitted'
 try appears 1 0 'an unsigned pod of this run exists' 8    # seen only at clean-up
 try mixedlate 1 0 'an unsigned pod of this run exists' 8
 try ghost 1 0 'unsigned pod admitted'
+try ghostlate 1 0 'unsigned pod admitted' 8; [ -e "$work/state-ghostlate/gone-unsigned" ] || wrong "ghostlate: the late pod was not deleted"
 try servertimeout 1 0 'an unsigned pod of this run exists' 8
 try mesh 1 0 'refused for another reason'
 try otherimage 1 0 'refused for another reason'
 # No whole, single and confirmed refusal: INCONCLUSIVE.
 # An unclear answer is not cleared by the whole refusal that a later attempt would get.
-for c in mixedthen lostthen existsthen; do try "$c" 3 0 'not sent again'; done
+for c in mixedthen lostthen existsthen downlost; do try "$c" 3 0 'not sent again'; done
+for c in resent resentdown; do try "$c" 3 0 '(attempt 1, requests: 2, sent again by kubectl), not sent again'; done
+try nolog 3 0 '(attempt 1, requests: 0), not sent again'
+try otherhook 3 0 'not sent again'
 for c in down webhook network refusedconn two both mixed mixeddown warned; do try "$c" 3 0 'no verdict on the unsigned pod, or a mixed answer'; done
 try unread 3 0 'LEFT BEHIND, or could not be read'
 # Another's pod under this run's name, after a lost answer, at an interruption or just before the deletion: it stays.
@@ -176,7 +196,9 @@ try tardy 130 0 'VERDICT FAIL: interrupted' 8; [ -e "$work/state-tardy/gone-sign
 try slow 130 0 'VERDICT FAIL: interrupted' 4; [ -e "$work/state-slow/gone-signed" ] || wrong "slow: the late pod was not deleted"
 try nodelete 3 1 'LEFT BEHIND'
 try delonce 0 0 'VERDICT PASS'
-# The signed pod.
+# The signed pod. An earlier unclear answer is not forgotten when a later attempt is admitted.
+try signedghost 3 0 'the create succeeded, but the pod is not found'
+try signedmixed 3 0 'a mixed answer (attempt 1)'
 try refused 1 0 'signed pod refused'
 try notready 1 0 'not Ready in 180 s'
 try identity 1 0 'does not show the identity'
@@ -187,13 +209,13 @@ try digest 1 0 'containers running their declared digest: expected'
 try sidecar 1 0 "signed pod's sidecar image: expected"
 try restart 1 0 "other pods changed"
 # The state before the proof: nothing may be sent.
-for c in cluster:'not zone B' trustdomain:'trust domain of the mesh: expected' images:'admission-images.json: not read' noapps:'policy-source.json: not read' \
+for c in cluster:'not zone B' quiet:'this kubectl shows the requests it sends: expected' trustdomain:'trust domain of the mesh: expected' images:'admission-images.json: not read' noapps:'policy-source.json: not read' \
   openssl:'could not be decoded' badkey:'could not be decoded' nolist:'could not be read' otherrun:'pods of another proof run exist' allowlist:'allowedDigests' dryrun:'constraints that deny' \
   onereplica:"replicas desired/ready: expected '2/2', read '1/1'" halfready:"replicas desired/ready: expected '2/2', read '2/1'" endpoint:"ready endpoints of the provider's Service: expected '2', read '1'"; do
   try "${c%%:*}" 1 0 "${c#*:}"
   [ ! -e "$work/state-${c%%:*}/sent" ] || wrong "${c%%:*}: a create was sent"
 done
-for c in ghost mixedthen lostthen existsthen; do
+for c in ghost ghostlate mixedthen lostthen existsthen downlost resent resentdown nolog otherhook; do
   [ "$(grep -c -- '-unsigned-' "$work/state-$c/sent")" -eq 1 ] || wrong "$c: the unsigned create was sent again"
 done
 for c in openssl badkey; do [ ! -e "$work/record-$c/trust.json" ] || wrong "$c: a fingerprint was recorded"; done

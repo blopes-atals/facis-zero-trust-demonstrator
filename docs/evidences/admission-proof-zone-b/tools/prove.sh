@@ -81,7 +81,7 @@ look() {
     if [ -z "$uid" ]; then found=unread
     elif [ "$(jq -r --arg a "$OWNER" '.metadata.annotations[$a] // empty' <<<"$raw" 2>/dev/null)" = "$run" ]; then found=own
     else found=foreign; fi
-  elif [[ "$raw" == *"(NotFound)"* ]]; then found=absent
+  elif [ "$raw" = "Error from server (NotFound): pods \"$1\" not found" ]; then found=absent
   else found=unread; fi
 }
 # Deletes this run's pods. Every name that was sent is read again: a pod without this run's annotation is
@@ -195,6 +195,12 @@ else
   echo null > "$out/trust.json"; fail "trust.json: not read"
 fi
 
+# kubectl sends a create again by itself when the API server answers 5xx with Retry-After, and shows only the
+# last answer. These two log modules show every request, so that attempt() can count them.
+LOG='--vmodule=round_trippers=6,with_retry=6'
+LOG_LINE='^[IWEF][0-9]{4} [0-9:.]+ +[0-9]+ (round_trippers|with_retry)\.go:[0-9]+\] '
+expect "this kubectl shows the requests it sends" "$(k "$LOG" get ns "$NS" -o name 2>&1 | grep -E "$LOG_LINE" | grep -c '"Response" verb="GET" .*status="200 OK"')" 1
+
 # The two pods may differ only in their name and in the repository of the image.
 strip() { sed -e 's/ztd-admission-proof-signed-RUN/NAME/; s/ztd-admission-proof-unsigned-RUN/NAME/' -e 's#/fixtures/app@#/fixtures/X@#; s#/fixtures/unsigned@#/fixtures/X@#' "$1"; }
 image() { awk '$1 == "image:" {print $2}' "$1"; }
@@ -219,9 +225,11 @@ fi
 REFUSED='Error from server (Forbidden): error when creating "STDIN": admission webhook "validation.gatekeeper.sh" denied the request: '
 REFUSED+="[ztd-verified-images] ADM-UNSIGNED: no valid signature by a trusted key for $unsigned_image"
 # stored_or_not <exit status> <answer>: whether the answer settles that the pod was stored, or that it was not.
-# It must be one line. Any other server error, such as (Timeout), leaves it open.
+# It must be one line, the answer to the only request sent. Any other server error, such as (Timeout), leaves
+# it open.
 stored_or_not() {
   [ "$1" -ne 0 ] || return 0
+  [ "$sent" = 1 ] || return 1
   [[ "$2" != *$'\n'* ]] && grep -qE '^Error from server (\((Forbidden|Invalid|BadRequest|AlreadyExists)\)|\(InternalError\): .*failed calling webhook)' <<<"$2"
 }
 # attempt signed|unsigned <pod name>: sends the create and sets result to
@@ -231,19 +239,24 @@ stored_or_not() {
 #   unknown    a mixed answer, no verdict, or a create that could not be confirmed
 # A refusal because the verifier or the webhook did not answer proves nothing: the request is sent again, up to
 # TRIES times. For the unsigned pod that is the only answer sent again. A create that succeeded is final,
-# whatever the read says, and an unclear one stays unclear: a later refusal would not undo either.
+# whatever the read says, and an unclear one stays unclear: a later refusal would not undo either. The same
+# holds when kubectl itself sent the create more than once: the earlier answers are not shown.
+NO_VERDICT='^Error from server (\(Forbidden\): error when creating "STDIN": admission webhook "validation\.gatekeeper\.sh" denied the request: \[ztd-verified-images\] ADM-PROVIDER-DOWN: |\(InternalError\): .*failed calling webhook "validation\.gatekeeper\.sh")'
 attempt() {
-  local n=1 answer status again
+  local n=1 raw answer status again sent
   asked="$asked $2"
   while :; do
     sending=$1
-    answer=$(sed "s/RUN/$run/" "$manifests/pod-$1.yaml" | k create -o name -f - 2>&1); status=$?
-    printf '%s attempt %s exit %s\n%s\n' "$(now)" "$n" "$status" "$(mask <<<"$answer")" >> "$out/$1-create.txt"
+    raw=$(sed "s/RUN/$run/" "$manifests/pod-$1.yaml" | k "$LOG" create -o name -f - 2>&1); status=$?
+    answer=$(grep -vE "$LOG_LINE" <<<"$raw")
+    sent="$(grep -E "$LOG_LINE" <<<"$raw" | grep -c '"Response" verb="POST"')"
+    ! grep -E "$LOG_LINE" <<<"$raw" | grep -q 'Retry-After' || sent="$sent, sent again by kubectl"
+    printf '%s attempt %s requests %s exit %s\n%s\n' "$(now)" "$n" "$sent" "$status" "$(mask <<<"$answer")" >> "$out/$1-create.txt"
     stored_or_not "$status" "$answer" || eval "due_$1=$((SECONDS + SETTLE))"
     sending=""; again=0
     look "$2"
     if [ "$status" -eq 0 ] && [ "$found" = absent ]; then
-      note "      $1: the create succeeded, but the pod is not found"; eval "due_$1=$((SECONDS + SETTLE))"
+      doubt "$1: the create succeeded, but the pod is not found"; eval "due_$1=$((SECONDS + SETTLE))"
     fi
     if [ "$1" = unsigned ] && [ "$status" -eq 0 ]; then result=created; return; fi
     case "$found" in
@@ -253,17 +266,17 @@ attempt() {
       unread) note "      $1: whether the pod exists could not be read"; result=unknown ;;
       absent)
         if [ "$status" -eq 0 ]; then result=unknown
-        elif [ "$answer" = "$REFUSED" ]; then result=refused; return
+        elif [ "$answer" = "$REFUSED" ] && [ "$sent" = 1 ]; then result=refused; return
         elif grep -qE 'ADM-PROVIDER-DOWN|InternalError|failed calling webhook|context deadline exceeded|[Tt]imeout|timed out|connection re|was refused|EOF' <<<"$answer"; then
           result=unknown
-          if stored_or_not "$status" "$answer" && grep -qE 'ADM-PROVIDER-DOWN|failed calling webhook' <<<"$answer" \
-            && ! grep -qF 'ADM-UNSIGNED' <<<"$answer"; then again=1; fi
-        elif grep -qF 'ADM-UNSIGNED' <<<"$answer" && grep -qF "$unsigned_image" <<<"$answer"; then result=unknown; return
+          if grep -qF 'ADM-UNSIGNED' <<<"$answer"; then [ "$1" = unsigned ] || doubt "$1: a mixed answer (attempt $n)"
+          elif stored_or_not "$status" "$answer" && grep -qE "$NO_VERDICT" <<<"$answer"; then again=1; fi
+        elif grep -qF 'ADM-UNSIGNED' <<<"$answer" && grep -qF "$unsigned_image" <<<"$answer"; then result=unknown
         elif grep -qE '^Error from server \((Forbidden|Invalid|BadRequest)\)' <<<"$answer"; then result=other; return
         else result=unknown; fi ;;
     esac
     if [ "$1" = unsigned ] && [ "$again" -eq 0 ]; then
-      note "      $1: unclear answer (attempt $n), not sent again"; return
+      note "      $1: unclear answer (attempt $n, requests: $sent), not sent again"; return
     fi
     [ "$n" -lt "$TRIES" ] || return
     note "      $1: no verdict (attempt $n), sent again"; n=$((n + 1)); sleep "$PAUSE"

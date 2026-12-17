@@ -119,6 +119,10 @@ succeeds is a `FAIL`, even if the pod is then not found. An unclear answer (one 
 server time-out, a pod that cannot be read) makes the run `INCONCLUSIVE`, or a `FAIL` if the pod appears
 during the clean-up.
 
+`kubectl` itself sends a create again when the API server answers 5xx with `Retry-After`, and shows only the
+last answer. The script therefore counts the requests in `kubectl`'s own log: a refusal counts only when
+exactly one create was sent. `check` confirms that the installed `kubectl` writes that log.
+
 ## Record
 
 | File | Holds |
@@ -168,11 +172,11 @@ Where the live zone differs from this repository:
 
 ## What is tested, and what is not yet
 
-`tools/prove_test.sh` runs the script against a simulated `kubectl`, with no cluster: 56 cases. Five may pass:
+`tools/prove_test.sh` runs the script against a simulated `kubectl`, with no cluster: 65 cases. Five may pass:
 normal; a time-out followed by the refusal; a create whose answer was lost; a deletion that worked at the
 second try; one failed read of the signed pod. Among the others: an admitted unsigned pod; time-outs only; the
 refusal followed by a time-out or any other line; a create that succeeded but is not found, or an unclear
-answer, each followed by the expected refusal; another's pod that takes the name after a lost answer, at an
+answer, each followed by the expected refusal; a create that `kubectl` itself sent twice; another's pod that takes the name after a lost answer, at an
 interruption or just before the deletion (it stays); this run's own pod stored after an interruption (it is
 deleted); one replica, one ready replica or one ready endpoint; a key that does not decode.
 
