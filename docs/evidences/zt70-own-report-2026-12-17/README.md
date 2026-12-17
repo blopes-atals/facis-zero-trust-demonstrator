@@ -38,6 +38,8 @@ The same test files and the same command ran on two trees:
   code: `internal/atls/classify.go`, `config.go`, `conn.go`, `peer.go`;
 - **after**: the corrected commit `83d4837a06ff1bd154f2329bf85614deb322a532`, clean tree.
 
+A later commit moves one misplaced comment in `internal/atls/config.go`; no statement changes.
+
 ```
 go test -count=1 -v -run 'TestOwnReportFailure|TestOneSidedModeLimitations/own_attester_down|TestErrorMessageOwnAttesterDown' ./internal/atls/
 ```
