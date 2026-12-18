@@ -198,6 +198,15 @@ bounds apply instead: 128 bytes for a request no report answers, 64 bytes for a 
 presents none. Such a response carries the version and nothing else; this is the empty report
 ZT-30 allows where none was requested. Handshakes with a populated report cache, whose requests carry cache keys and
 whose reports are shorter, are not covered by these tests.
+These checks measure what each end sends. Measured on the sending side, the rule is not guaranteed
+in general: in one state of its peer cache, CMC v0.9.15 can send a request whose additional
+information exceeds the report size, and the wrapper of this branch does not bound it
+([record](evidences/proofs-2026-12-17/ZT-29-30.md#the-size-of-the-request-measured-on-the-sending-side)).
+The project lead reports that this is resolved in our implementation by a change in the wrapper;
+it is not integrated here and was not checked. The case is the first of the two points of proposed
+deviation A17, not approved, and ZT-29 counts as not met until FACIS decides both
+([specification changes](specifications.md#readings-and-additions)).
+A receiving end does not yet reject a response above the limit.
 
 Two CMC v0.9.15 behaviours of the one-sided modes cannot be enforced by the wrapper, because CMC
 reads and writes the attestation messages itself on the TLS connection: a report the mode does not
@@ -222,6 +231,18 @@ response that is not JSON, of another version, without the report the mode requi
 report is not one. `TestReportWithInvalidSignatureRefused` presents a report bound to the session
 whose evidence signature is changed in one bit: it is refused as `ErrNotAttested`, and the same
 report with the bit restored is accepted.
+
+A first message without the mode is not among the four requests of
+`TestMalformedRequestDoesNotAdvance`, and an end in mutual mode does not refuse it: CMC v0.9.15
+reads the missing mode as mutual, so the end generates and sends its report. A listener whose peer
+then sends nothing more closes the connection at its handshake timeout and returns no channel
+(`TestCMCFindingN6ErrorBeforeRequest`, N6). When the peer goes on with a valid report, the
+handshake completes; this was seen in a one-off run with a test that is not in the repository. An
+end in a one-sided mode refuses the message as a mode mismatch. The ends of this repository always
+state the mode in the request they send. The wrapper cannot refuse such a request before the
+report is sent without changing CMC. This is the second point of proposed deviation A17,
+about what is validated on the receiving side, and it is open
+([record](evidences/proofs-2026-12-17/ZT-29-30.md#a-request-without-the-attestation-mode-validated-on-the-receiving-side)).
 
 ### The attestation report: its signatures and the receiver's inputs
 
