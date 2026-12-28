@@ -148,8 +148,10 @@ closes the connection and returns a refusal.
 3. **CMC completed the attestation exchange of the configured mode without error.** The mode is
    `Mode`, mutual unless set; a peer that asks for another mode is refused. A failure to produce
    this end's own report is not among the errors CMC returns here when the peer claims success
-   (N11, under [Known CMC v0.9.15 limitations](#known-cmc-v0915-limitations)); it costs the peer its
-   assurance about this end, not this end's checks of the peer.
+   (N11, under [Known CMC v0.9.15 limitations](#known-cmc-v0915-limitations)). The wrapper refuses
+   on it itself: it sees this end's response as CMC marshals it and returns no channel unless that
+   response carried a report (`ErrAttesterUnavailable`). In the mutual mode it refuses in the result
+   callback, before the peer is told the outcome, and asks no `PeerVerifier`.
 4. **On an end that attests its peer, exactly one attestation result exists for this connection,
    and its verdict is `success`.** A `warn` verdict is a refusal. A missing result means not
    attested. The result must belong to the certificate of this connection's peer. On an end whose
@@ -182,18 +184,21 @@ report. A `PeerVerifier` is refused (`ErrConfig`) on an end that does not attest
 there is nothing attested for it to judge. `ValidUntil` of a peer that is not attested is the
 moment its handshake finished plus the channel lifetime.
 
-The size rule of ZT-29 and ZT-30 (what a message carries besides the report is smaller than the
-report) is checked for each end: its request against the peer's report that answers it, and its
-response, without its report, against that report. Where the mode asks for no such report, fixed
-bounds apply instead: 128 bytes for a request no report answers, 64 bytes for a response that
-presents none. Such a response carries the version and nothing else; this is the empty report
-ZT-30 allows where none was requested. Handshakes with a populated report cache, whose requests carry cache keys and
-whose reports are shorter, are not covered by these tests.
+The outbound JSON request contains the version and the requested mode. The wrapper omits
+the optional list of cached metadata keys, so a prover asked to attest sends its full report.
+ZT-29 counts every request byte beyond the mandatory version and mode against the answering
+report. A direction that requests no report has a zero-byte allowance. `TestFirstRequestSize`
+measures the first request with an empty cache, two current keys, and two current plus 64 stale
+keys in each direction and mode. For ZT-30 the response checks compare the response, without its
+report, with that report, and apply a 64-byte bound where no report was requested. Such a response
+carries the version and nothing else; this is the empty report ZT-30 allows where none was requested.
 
-Two CMC v0.9.15 behaviours of the one-sided modes cannot be enforced by the wrapper, because CMC
+Two CMC v0.9.15 behaviours of the one-sided modes are not changed by the wrapper, because CMC
 reads and writes the attestation messages itself on the TLS connection: a report the mode does not
-ask for is ignored rather than refused (N10), and an end whose own report cannot be produced is
-still accepted by a peer that claims success (N11). Both are listed under
+ask for is ignored rather than refused (N10), and an end whose own report cannot be produced still
+tells its peer success in its handshake-complete message (N11). For N11 the wrapper refuses the
+channel at the failing end and closes the connection, so a peer that claims success gets none
+(tested for the `ModeServer` listener); the message is CMC's and stays as it is. Both are listed under
 [Known CMC v0.9.15 limitations](#known-cmc-v0915-limitations) and pinned by
 `TestOneSidedModeLimitations`.
 
@@ -219,7 +224,7 @@ the wrapper reaches the decision today; it is not part of the freeze.
 | `ErrPlainTLS` | The peer does not speak attested TLS 1.3: no TLS at all, TLS 1.2 or older, or a malformed first attestation message | TLS error text; CMC error text |
 | `ErrPeerAborted` | The peer completed TLS 1.3 with a valid zone certificate and left before the attestation exchange completed. Typically its attester is down. A TLS 1.3 client that holds a zone certificate and never speaks attestation looks the same | CMC error text of the final handshake exchange, with no attestation result on this end |
 | `ErrAttestModeMismatch` | The peer requested an attestation mode other than this end's `Mode` (mutual unless set) | CMC error text |
-| `ErrAttesterUnavailable` | This zone's `cmcd` could not be reached or failed | CMC error text (gRPC / in-process backend) |
+| `ErrAttesterUnavailable` | This zone's `cmcd` could not be reached or failed, or produced no report for this end | CMC error text (gRPC / in-process backend); this end's own response, seen to carry no report |
 | `ErrHandshakeTimeout` | The handshake did not end within the caller's deadline or `HandshakeTimeout`, or, for `Dial`, no handshake slot became free in time | wrapper deadline; `i/o timeout` from CMC; a channel lifetime that ended before `Accept` took the connection |
 | `ErrPeerRejected` | The `PeerVerifier` refused the attested peer. Its error is wrapped and stays inspectable | wrapper |
 | `ErrPeerUnreachable` | No TCP connection to the peer. This is a transport failure, not a refusal | dial error text |
@@ -509,7 +514,7 @@ fail and the entry must be revisited.
 | N7 | CMC returns the real handshake error only when the handshake-complete exchange succeeds | A peer that leaves early hides the cause (for example a peer whose attester is down, or a plain-TLS peer) | Complete-stage failure without an attestation result on this side is reported as `ErrPeerAborted`; with a result, as `ErrNotAttested` | the precise cause is lost for peers that leave early |
 | N8 | The client does not close the TLS connection when attestation fails (code reading) | Socket held until garbage collection | none possible; the peer closes its end | upstream fix needed |
 | N10 | In a one-sided mode, the end that does not verify parses a report it did not ask for and ignores it (*tested*) | A peer can send a report, and its size, where the mode asks for none | The report is never verified or reported; the peer stays `VerdictNotAttested` | not refusable in the wrapper, which does not see the messages |
-| N11 | When this end's own report cannot be produced, CMC writes the error only into the response to the peer and completes locally on the peer's success (*tested*); this holds in mutual mode too | An honest peer refuses and the channel fails at both ends; a peer that claims success anyway gets a channel without this end's evidence | Only the peer loses assurance, and only by its own choice; this end's guarantees about the peer are unchanged | upstream fix needed for this end to refuse on its own failure |
+| N11 | When this end's own report cannot be produced, CMC writes the error only into the response to the peer and completes locally on the peer's success (*tested*); this holds in mutual mode too | An honest peer refuses and the channel fails at both ends; a peer that claims success anyway gets a channel without this end's evidence | **Mitigated in the wrapper**; CMC is unchanged. The wrapper sees its own response as CMC marshals it and returns no channel unless it carried a report (`ErrAttesterUnavailable`), then closes the connection. In mutual mode it refuses before CMC's handshake-complete message, which then says `success: false` (*tested* at both ends) | In the one-sided modes the failing end still sends `success: true` before the wrapper closes the connection (*tested* for the `ModeServer` listener). The in-process backend, which only tests can select, is not observed and so not covered. An upstream fix is needed for CMC to state its own failure |
 | N9 | A failed TLS dial dereferences the certificate's parsed leaf without a nil check (code reading) | A certificate without a parsed leaf panics the dialing goroutine | The wrapper always sets the parsed leaf | none |
 
 Findings 1 to 4 and N1 were first established by reading the code; the regression tests confirmed
