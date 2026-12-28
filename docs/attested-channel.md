@@ -135,7 +135,9 @@ caller's configuration.
 ## What a returned channel guarantees (fail closed)
 
 `Dial` and `Accept` return a connection only when **all** of the following hold. Any other outcome
-closes the connection and returns a refusal.
+returns a refusal and closes the connection, with one exception: the dialer of a one-sided mode does
+not hold its connection after a failed attestation, which stays open until a garbage collection
+(N8, see [how each end runs CMC](#how-each-end-runs-cmc)).
 
 1. **TLS 1.3 with mutual certificate authentication.** This holds whatever the caller's `tls.Config`
    allows: the wrapper forces TLS 1.3 as the minimum and requires a client certificate. Key exchange
@@ -164,6 +166,34 @@ closes the connection and returns a refusal.
    on points 1 to 5.
 
 A returned connection has no read or write deadline left over from the handshake.
+
+## How each end runs CMC
+
+- **The listener** runs CMC's listener on the TCP connection it accepted.
+- **The mutual dialer** does not use CMC's `Dial`. It opens the TCP connection and the TLS session
+  itself and runs CMC's listener side over them, through a one-shot CMC listener: in the mutual mode
+  the side CMC plays changes nothing on the wire. Owning the connection, it closes it on every
+  refusal and at the handshake deadline.
+- **The dialer of a one-sided mode** uses CMC's own `Dial`, because there the side CMC plays
+  decides who attests. The wrapper holds no connection before `Dial` returns, and `Dial` does not
+  close the connection of a failed attestation (N8) nor bound the attestation phase (Finding 2).
+
+On every end the wrapper decides on the peer inside CMC's result callback, which runs before CMC
+sends its handshake-complete message: the verdict rules, the evidence validity, the `PeerVerifier`,
+then the evidence validity again once the verifier accepted. A refusal by any of them makes CMC
+send `success: false`. The validity is checked once more when the connection is returned.
+
+When the handshake deadline passes while the `PeerVerifier` runs, the listener and the mutual
+dialer close the connection. The dialer of a one-sided mode stops waiting for its verifier instead,
+so CMC sends `success: false` then and the server closes its end; the dialer's own socket stays
+open until a garbage collection (N8), a departure from ZT-33 declared in
+[specifications](specifications.md). The verifier keeps running and keeps its handshake slot
+until it returns.
+
+The verifier runs inside CMC's exchange, and CMC's listener gives that exchange a fixed 10 s read
+and write deadline from its start, on the listener, on the mutual dialer, and for a one-sided
+dialer on the server it talks to. A `PeerVerifier` that takes longer fails the handshake whatever
+`HandshakeTimeout` says.
 
 ## Attestation modes
 
@@ -201,6 +231,9 @@ channel at the failing end and closes the connection, so a peer that claims succ
 (tested for the `ModeServer` listener); the message is CMC's and stays as it is. Both are listed under
 [Known CMC v0.9.15 limitations](#known-cmc-v0915-limitations) and pinned by
 `TestOneSidedModeLimitations`.
+
+The probe `cmd/atls-probe` takes the mode as `--attestation-mode` (`mutual`, the default,
+`server-side` or `client-side`) in its `server` and `client` commands; both ends must use the same.
 
 `TestHandshakeInEachMode` completes a handshake in each mode through the zones' `cmcd` and checks
 which `cmcd` generated and which verified a report; `TestModeOnTheWire` reads the request and the
@@ -507,7 +540,7 @@ fail and the entry must be revisited.
 | # | Behaviour | Effect without the wrapper | Mitigation in the wrapper | Residual |
 |---|---|---|---|---|
 | 1 | The listener sets a 10 s read/write deadline for the handshake and never clears it (*tested*) | Accepted connections fail their first read after 10 s | Deadline cleared after a successful handshake | none |
-| 2 | The client bounds only TCP connect and TLS; the attestation phase has no deadline (*tested*) | `Dial` blocks indefinitely against a silent server | `Dial` bounded by context and `HandshakeTimeout` | the abandoned goroutine and socket live until the peer or keep-alive ends them; bounded by the handshake cap |
+| 2 | The client bounds only TCP connect and TLS; the attestation phase has no deadline (*tested*) | `Dial` blocks indefinitely against a silent server | In the mutual mode `Dial` does not use CMC's client: it owns the connection and closes it at `HandshakeTimeout` ([how each end runs CMC](#how-each-end-runs-cmc)). In the one-sided modes `Dial` is bounded by context and `HandshakeTimeout` | one-sided modes only: the abandoned goroutine and socket live until the peer or keep-alive ends them, and keep a handshake slot |
 | 3 | `Accept` runs TLS and attestation inline | One slow client blocks all other accepts | One goroutine per connection | none |
 | 4 | The result callback fires inside verification, on failure too, and before `Accept`/`Dial` return; `warn` counts as success; some failure paths produce no callback (*tested*) | Callers may trust a result of a failed handshake, or a `warn` | A result is trusted only after a handshake that returned without error; `warn` is a refusal; on an end that attests its peer a missing result is a refusal and exactly one callback is accepted, on an end that does not, any callback is a refusal | none |
 | N1 | When the peer answers with an error, one goroutine per handshake blocks forever (*tested*) | Goroutine growth under repeated failing handshakes | None in the wrapper: the goroutine outlives the handshake, so the handshake cap does not bound it. Mutual TLS limits who can reach this phase to holders of a zone certificate | leaked goroutines accumulate, one per such handshake; upstream fix needed |
@@ -517,7 +550,7 @@ fail and the entry must be revisited.
 | N5 | On the peer-error path, the response and the handshake-complete message are written concurrently, and their frames can interleave | The peer may fail to parse and stall until its deadline | Wrapper deadlines bound this side | upstream fix needed |
 | N6 | Attestation messages carry no type. When one side fails before sending its request, the other side parses its handshake-complete message as the request | The protocol desynchronises until CMC's 10 s deadline | `HandshakeTimeout` bounds the listener side | none beyond the timeout |
 | N7 | CMC returns the real handshake error only when the handshake-complete exchange succeeds | A peer that leaves early hides the cause (for example a peer whose attester is down, or a plain-TLS peer) | Complete-stage failure without an attestation result on this side is reported as `ErrPeerAborted`; with a result, as `ErrNotAttested` | the precise cause is lost for peers that leave early |
-| N8 | The client does not close the TLS connection when attestation fails (code reading) | Socket held until garbage collection | none possible; the peer closes its end | upstream fix needed |
+| N8 | CMC's client does not close the TLS connection when attestation fails (*tested*: `TestCMCFindingN8DialerKeepsConnection` on CMC's `Dial`; with garbage collection off the peer sees no close after it returned, a forced collection closes it) | Socket held until garbage collection | In the mutual mode `Dial` does not use CMC's client and closes the connection itself (`TestDialerClosesAfterRefusal`, `TestErrorMessageFromDialer`). The one-sided modes keep it (`TestOneSidedDialerKeepsConnection`, and `TestOneSidedVerifierTimeoutLeavesSocket` after a refusal at the deadline): a departure from ZT-33 declared in [specifications](specifications.md), not approved; no gateway uses these modes | one-sided modes only; upstream fix needed |
 | N10 | In a one-sided mode, the end that does not verify parses a report it did not ask for and ignores it (*tested*) | A peer can send a report, and its size, where the mode asks for none | The report is never verified or reported; the peer stays `VerdictNotAttested` | not refusable in the wrapper, which does not see the messages |
 | N11 | When this end's own report cannot be produced, CMC writes the error only into the response to the peer and completes locally on the peer's success (*tested*); this holds in mutual mode too | An honest peer refuses and the channel fails at both ends; a peer that claims success anyway gets a channel without this end's evidence | **Mitigated in the wrapper**; CMC is unchanged. The wrapper sees its own response as CMC marshals it and returns no channel unless it carried a report (`ErrAttesterUnavailable`), then closes the connection. In mutual mode it refuses before CMC's handshake-complete message, which then says `success: false` (*tested* at both ends) | In the one-sided modes the failing end still sends `success: true` before the wrapper closes the connection (*tested* for the `ModeServer` listener). The in-process backend, which only tests can select, is not observed and so not covered. An upstream fix is needed for CMC to state its own failure |
 | N9 | A failed TLS dial dereferences the certificate's parsed leaf without a nil check (code reading) | A certificate without a parsed leaf panics the dialing goroutine | The wrapper always sets the parsed leaf | none |
