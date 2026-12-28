@@ -2,8 +2,9 @@
 # The masking of the ambient proof's record (mask.sh): every address of the cluster becomes a
 # documentation address before the record is written, the same address always the same one, in every
 # shape ztunnel and kubectl print it (address:port, a full stop before or after it, IPv4-mapped IPv6,
-# leading zeros); the kept addresses stay; the guard refuses a record that still holds one, and
-# accepts every record under docs/evidences/; and verify.sh loads the masking from any directory.
+# leading zeros); the kept addresses stay; the guard refuses a record that still holds one or the name
+# of a zone cluster's node, and accepts every record under docs/evidences/; and verify.sh loads the
+# masking from any directory.
 #
 #   scripts/verify-ambient-mesh/mask_test.sh
 #
@@ -101,6 +102,25 @@ accepted "the guard: an object identifier, a fingerprint, a name with colons" \
   '1.3.6.1.5.5.7.3.1 AB:CD:EF:01:23:45:67:89:AB:CD ztunnel::proxy std::error h2::codec core::v1::Pod std::e2e 2026-11-23T15:55:34.967341Z'
 accepted "the guard: a masked record" \
   '[2001:db8:1:2:3:4:5:6]:80 2001:db8:1:2:3:4:5:6:80 src.addr=203.0.113.1:43612 192.0.2.10. 169.254.7.127/32 0.0.0.0/0 [2001:db8::1]:80 v1.35.6 15:55:34Z'
+# Node names, all fictitious.
+name=shoot--acme--zone-x-worker-abcde-z1-12345-fghij
+refused "the guard: a node name" "probe-0 1/1 Running 0 34s <address> $name <none>"
+refused "the guard: a node name in JSON" "  \"node\": \"$name\","
+refused "the guard: a node name inside a SPIFFE ID" "spiffe://zone-x.test/spire/agent/k8s_psat/zone-x/$name"
+refused "the guard: a node name cut short" "on ${name:0:16}"
+accepted "the guard: placeholders, a kind node, the provider's own words" \
+  'node-1 node-12 ztd-rt-worker2 the vpn-shoot pod gardener-resource-manager-shoot shoot--<project>--<cluster>'
+readback() { # readback <node>: the guard on a mesh readback whose one row has <node> in its node column
+  printf '%s\n' 'zone-x, context zone-x' 'namespace/pod | node | native sidecar | certificate SPIFFE ID' \
+    "ztd-data/app-6c6bf85df7-abcde | $1 | yes | spiffe://zone-x.test/ns/ztd-data/sa/app" >"$work/zone-x-mesh-readback.txt"
+  unmasked "$work/zone-x-mesh-readback.txt"
+}
+if [ "$(readback fghij)" = "$work/zone-x-mesh-readback.txt:3" ]; then pass "the guard: the end of a node name in a mesh readback, named by file and line"
+else fail "the guard: the end of a node name in a mesh readback, named by file and line"; fi
+for node in "$name" node-1x node- ''; do
+  if readback "$node" >/dev/null; then fail "the guard: node column '$node' in a mesh readback"; else pass "the guard: node column '$node' in a mesh readback"; fi
+done
+if readback node-2 >/dev/null; then pass "the guard: a masked mesh readback"; else fail "the guard: a masked mesh readback: refused"; fi
 printf 'first\nto 10.9.8.7\n' >"$work/record"
 if [ "$(unmasked "$work/record")" = "$work/record:2" ]; then pass "the guard names the file and the line, not the address"
 else fail "the guard names the file and the line, not the address"; fi
@@ -111,7 +131,7 @@ repo=$(git -C "$here" rev-parse --show-toplevel)
 mapfile -d '' -t records < <(cd "$repo" && git ls-files -z --cached --others --exclude-standard -- docs/evidences)
 if [ "${#records[@]}" -eq 0 ]; then fail "no record found under docs/evidences/"
 elif held=$(cd "$repo" && unmasked "${records[@]}" 2>&1); then pass "every record under docs/evidences/ (${#records[@]} files)"
-else fail "records under docs/evidences/ hold an address of a cluster or a zone, at:"; printf '%s\n' "$held"; fi
+else fail "records under docs/evidences/ hold an address of a cluster or a zone, or a node name, at:"; printf '%s\n' "$held"; fi
 
 # verify.sh goes to its own directory first: the masking loads when it is started by a relative path,
 # as its README does, and the script stops when the masking does not load. Started without

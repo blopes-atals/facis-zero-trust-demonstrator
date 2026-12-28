@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # Sourced by verify.sh (and mask_test.sh): the cluster's addresses never reach the proof's record, and
-# no record under docs/evidences/ holds one. Both functions need python3 and read addresses by the same
-# rules (MASK_RULES):
+# no record under docs/evidences/ holds one, nor the name of a zone cluster's node. Both functions need
+# python3 and read addresses by the same rules (MASK_RULES):
 # - IPv4: a number of four parts joined by full stops, or by hyphens as in a pod's DNS name, whatever
 #   stands next to it (a port, a full stop, a name: pod.<address>.nip.io), also with leading zeros. A
 #   dotted number of five parts or more is refused but not masked, since which four are the address is
@@ -14,6 +14,10 @@
 #   the kubelet's probes, the same on every cluster), and a special-purpose block named whole, with its
 #   prefix length (240.0.0.0/4): it names a range, not a cluster. An address or a smaller range inside
 #   such a block is not kept.
+# Node names are refused, never masked: a name of the zones' provider (shoot--<project>--<cluster>-...),
+# whole or cut, anywhere; and in a mesh readback (*-mesh-readback.txt), whose rows hold only the end of
+# the name, any node column (the second) that is not node-<n>. The end of a name elsewhere is not
+# recognised: a pod's name ends the same way.
 MASK_RULES='
 import ipaddress, json, os, re, sys
 KEEP = [ipaddress.ip_network(n) for n in ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24",
@@ -46,6 +50,13 @@ def kept(token, rest):
 def is_v4(token):
     parts = token.split(".")
     return len(parts) == 4 and all(len(p) <= 3 or int(p) <= 255 for p in parts)
+NODE = re.compile(r"shoot--[a-z0-9]", re.I)
+def names_node(path, line):
+    if NODE.search(line):
+        return True
+    cells = [c.strip() for c in line.split("|")]
+    return (path.endswith("-mesh-readback.txt") and len(cells) > 1 and cells[:2] != ["namespace/pod", "node"]
+            and not re.fullmatch(r"node-[0-9]+", cells[1]))
 def rest(m):
     return m.string[m.end():m.end() + 5]
 def v6(line):
@@ -93,15 +104,15 @@ sys.stdout.write(text)
 ' "${MASK_MAP:-$work/addresses}"
 }
 # masked_cut <text>: the first 400 characters of the text, masked before the cut. A text that still holds
-# an address is not cut: the guard then finds the address whole and refuses the record.
+# an address or a node name is not cut: the guard then finds it whole and refuses the record.
 masked_cut() {
   local text
   text=$(mask <<<"$1") || text="(not recorded: the masking failed)"
   if unmasked <(printf '%s' "$text") >/dev/null; then text=${text:0:400}; fi
   printf '%s' "$text"
 }
-# unmasked <file>...: non-zero when a file holds an address that is not kept, or cannot be read. Prints
-# <file>:<line> for each, never the address, so that the output can go into a log.
+# unmasked <file>...: non-zero when a file holds an address that is not kept or a node name, or cannot be
+# read. Prints <file>:<line> for each, never the address or the name, so that the output can go into a log.
 unmasked() {
   python3 -c "$MASK_RULES"'
 bad = False
@@ -112,6 +123,7 @@ for path in sys.argv[1:]:
                        if is_v4(m.group(0)) or (m.group(0).count(".") > 3 and not OID.match(m.group(0))))
             held = held or any(not kept(m.group(0).replace("-", "."), "") for m in DASHED.finditer(line))
             held = held or any(not kept(token, after) for token, after in v6(line))
+            held = held or names_node(path, line)
             if held:
                 bad = True
                 print("%s:%d" % (path, number))

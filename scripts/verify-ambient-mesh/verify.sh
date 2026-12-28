@@ -240,7 +240,7 @@ finish() { # finish <status>
     mv "$record.masked" "$record"
     say '' "The cluster's addresses in this record are replaced by documentation addresses (RFC 5737, \`203.0.113.0/24\`), the same address always by the same one, and the live ztunnel pod's name by \`ztunnel-xxxxx\`; nothing else is changed."
     if ! left=$(unmasked "$record"); then
-      echo "verify-ambient-mesh: all checks passed, but the record still holds an address of the cluster at ${left//$'\n'/ }; it is not written to the repository: $record" >&2
+      echo "verify-ambient-mesh: all checks passed, but the record still holds an address of the cluster or a node name at ${left//$'\n'/ }; it is not written to the repository: $record" >&2
       trap - EXIT INT TERM
       exit 1
     fi

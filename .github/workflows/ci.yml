@@ -874,11 +874,11 @@ jobs:
           scripts/ci/check-policy-l7-owner.sh
           scripts/ci/check-policy-l7-owner_test.sh
 
-      # No address of a cluster or a zone in an evidence record: the masking of the ambient proof's
-      # record (scripts/verify-ambient-mesh/mask.sh) against the shapes an address is printed in,
-      # the guard that refuses a record still holding one, and every record under docs/evidences/,
-      # this proof's or not, read by the same rules and named by file and line. No cluster: the
-      # proof itself (verify.sh) is never run by CI.
+      # No address of a cluster or a zone, and no name of a zone's node, in an evidence record: the
+      # masking of the ambient proof's record (scripts/verify-ambient-mesh/mask.sh) against the shapes
+      # an address is printed in, the guard that refuses a record still holding an address or a node
+      # name, and every record under docs/evidences/, this proof's or not, read by the same rules and
+      # named by file and line. No cluster: the proof itself (verify.sh) is never run by CI.
       - name: Test the masking of the evidence records
         run: scripts/verify-ambient-mesh/mask_test.sh
 

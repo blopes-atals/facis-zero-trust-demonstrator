@@ -164,3 +164,9 @@ checks it without a cluster, and checks every record under `docs/evidences/`, th
 the same rules: a record that holds an address fails it, named by file and line. Any dotted number of
 four parts counts as an address, a version too. An address written as one hexadecimal or decimal number, or
 percent-encoded, is not recognised, nor one joined by hyphens to a longer name (`pool-1-<address>`).
+
+It refuses the names of the zone clusters' nodes too: a provider name (`shoot--<project>--<cluster>-…`)
+anywhere, and in a mesh readback (`*-mesh-readback.txt`), which holds only the end of the name, any node
+column that is not `node-<n>`. Nothing replaces them: write `node-1`, `node-2`, … in the record, the same
+node always by the same number. The end of a node name in any other file is not recognised, since a pod's
+name ends the same way.
