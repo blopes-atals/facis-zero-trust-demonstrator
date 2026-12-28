@@ -1,6 +1,6 @@
 {
   "name": "ztd-token-store-6f9b757648-t6rdb",
-  "node": "shoot--eco--zerotrust-b-worker-fxsxd-z1-bd5c7-rspf6",
+  "node": "node-1",
   "started": "2026-11-23T16:35:28Z",
   "serviceAccount": "ztd-token-store",
   "ready": "True",

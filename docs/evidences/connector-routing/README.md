@@ -2,6 +2,8 @@
 
 The records of the runs behind [Zero Trust Connector routing](../../architecture.md#zero-trust-connector-routing-zt-26),
 copied from the run directories with every address masked (the proofs' own masking; local paths replaced).
+In the zone A plane-separation record the names of the nodes are also replaced, by `node-<n>`: numbered per
+zone, the same node always by the same number. Nothing else in it is changed.
 The proof is `scripts/verify-connector-routing/verify.sh`; the kind rehearsal `kind.sh` beside it.
 
 | Record | Where | Commit | Result |

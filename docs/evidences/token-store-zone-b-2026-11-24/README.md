@@ -6,7 +6,10 @@ No release was changed: the store is the one deployed on the zone (release `ztd-
 chart `token-store-0.3.0`, logging in to OpenBao with its service-account token: `openbaoAuth` in
 `run/pod.json`). The AuthorizationPolicies, PeerAuthentications, NetworkPolicies, Deployments, Services
 and Helm releases of the namespace have the same resourceVersion and revision before and after
-(`run/before`, `run/after`, `run/objects.diff` empty).
+(`run/before`, `run/after`, `run/objects.diff` empty). In `run/pod.json` the name
+of the pod's node is replaced by `node-1` (`node-<n>`, numbered per zone, the same node always by the same
+number); nothing else is changed. `observe.sh` records the real name, so a new run's record needs the same
+replacement.
 
 Two rows of the [evidence index](../../evidence-m3.md) were proven on kind only. This run shows on the
 zone the part of each that needs no dependency stopped.

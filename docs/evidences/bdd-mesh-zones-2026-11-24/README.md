@@ -120,6 +120,9 @@ admitted with the capture rule lifted for the probes' creation, as in every run 
 agent DaemonSets, the mutual-TLS mode, and for every running meshed pod of a namespace with a plane
 label (`ztd.facis.io/plane`, any value, so zone B's `ztd-m3-b` is in) its node, whether the proxy is a native sidecar, the SPIFFE ID in the proxy's certificate and
 whether that certificate verifies against the X.509 authority the zone's SPIRE server publishes.
+In both files the names of the nodes are replaced by `node-<n>`: numbered per zone (zone A's `node-1` is not
+zone B's), the same node always by the same number. Nothing else is changed. `readback.sh` prints the end
+of the real name, so a new readback needs the same replacement.
 
 | | Zone A | Zone B |
 |---|---|---|
