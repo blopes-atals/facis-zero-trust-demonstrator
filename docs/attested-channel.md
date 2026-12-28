@@ -292,9 +292,14 @@ sw-driver evidence is signed with a bare key and has no certificate.
   across all `Dial` calls of the process.
 - The handshake slot and the handshake deadline cover the whole handshake: TLS, the attestation
   exchange, the verdict rules, the `PeerVerifier` and the channel binding. A `PeerVerifier` therefore
-  never runs more often at once than the cap allows. When the deadline passes while it runs, the
-  connection is closed at once and the handshake is refused with `ErrHandshakeTimeout`, also when
-  the verifier ignores its context and accepts the peer later. On the listener the slot stays
+  never runs more often at once than the cap allows. It runs before CMC's handshake-complete
+  message, so its refusal reaches the peer there, as `success: false`. When the deadline passes
+  while it runs, the handshake is refused with `ErrHandshakeTimeout`, also when the verifier
+  ignores its context and accepts the peer later. The listener and the mutual dialer close the
+  connection at once. The dialer of a one-sided mode goes through CMC's own `Dial` and holds no
+  connection it could close: it stops waiting for the verifier at the deadline, so CMC tells the
+  server `success: false` then and the server closes the connection; the dialer's own socket is
+  left to a garbage collection, as after any failed attestation on that path (N8). The slot stays
   taken until the verifier returns.
 - A listener takes a handshake slot before it accepts a TCP connection. While every slot is busy it
   stops accepting, and further connections wait in the operating system's backlog: the process
@@ -307,8 +312,8 @@ sw-driver evidence is signed with a bare key and has no certificate.
   `ErrHandshakeTimeout`; the listener never refuses for want of a slot.
 - `Dial` returns within the context deadline or `HandshakeTimeout`, whichever is sooner, peer
   verification included. If CMC is still blocked in the peer exchange at that point, the
-  connection it returns later is closed; a connection whose `PeerVerifier` is still running is
-  closed at the deadline. The goroutine keeps its handshake slot until CMC and the verifier have
+  connection it returns later is closed; a `PeerVerifier` still running then can only end in a
+  refusal, sent to the peer at the deadline as described above. The goroutine keeps its handshake slot until CMC and the verifier have
   returned, so stalled peers and slow verifiers cannot exceed the cap.
 - The listener closes a connection whose handshake outlives `HandshakeTimeout`.
 
