@@ -599,6 +599,26 @@
                   }
                 }
               }
+            },
+            "fromPods": {
+              "type": "array",
+              "description": "Without Cilium, under cni.derogation calico-ambient: the provider's pods through which the API server reaches in-cluster webhooks, by namespace and labels (demonstrator cluster: kube-system, k8s-app=konnectivity-agent); a zone fact; never an address",
+              "items": {
+                "type": "object",
+                "required": [
+                  "namespace",
+                  "podSelector"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "namespace": {
+                    "$ref": "#/$defs/namespaceName"
+                  },
+                  "podSelector": {
+                    "$ref": "#/$defs/labels"
+                  }
+                }
+              }
             }
           }
         },

@@ -117,7 +117,18 @@ ENVOY = {"CiliumEnvoyConfig", "CiliumClusterwideEnvoyConfig"}
 L7 = ("http", "kafka", "l7", "l7proto")
 PROXY = ("listener", "serverNames", "terminatingTLS", "originatingTLS")
 DIRECTIONS = ("ingress", "egress", "ingressDeny", "egressDeny")
+# The owner each row must record in this mode: none without a sidecar (ambient, none); under sidecar,
+# sidecar but for the rows that say none; without a mode, any of OWNERS.
+facts = (yaml.safe_load(open(facts_file)) or {}) if facts_file != "-" else {}
+NONE_ROWS = {"workloads-to-dns"} | {r.get("name") for r in (facts.get("allowMatrix") or [])
+                                    if isinstance(r, dict) and r.get("l7Owner") == "none"}
 OWNERS = {"sidecar", "none"}
+def wanted(row):
+    if not mode:
+        return None
+    if mode != "sidecar":
+        return "none"
+    return "none" if row in NONE_ROWS else "sidecar"
 HOPS = {"caller-to-gateway": "sidecar", "gateway-to-peer": "none", "outside-to-entry": "none",
         "entry-to-upstream": "sidecar", "gateway-to-channel": "sidecar", "channel-to-entry": "sidecar"}
 OUT_OF_MESH = {"gateway-to-peer", "outside-to-entry"}
@@ -193,7 +204,12 @@ for f in files:
                 print(f"FAIL {label}: {release} {name}: allow-matrix policy of {row} without the annotation ztd.facis.io/l7-owner")
                 bad += 1
             elif owner not in OWNERS:
-                print(f"FAIL {label}: {release} {name}: allow-matrix policy of {row} names the L7 owner {owner!r}, not sidecar or none")
+                print(f"FAIL {label}: {release} {name}: allow-matrix policy of {row} names the L7 owner {owner!r}, "
+                      f"not one of {sorted(OWNERS)}")
+                bad += 1
+            elif wanted(row) is not None and owner != wanted(row):
+                print(f"FAIL {label}: {release} {name}: allow-matrix policy of {row} names the L7 owner {owner!r}, "
+                      f"not {wanted(row)!r} as its row does under mesh.mode {mode}")
                 bad += 1
             elif wanted(row) is not None and owner != wanted(row):
                 print(f"FAIL {label}: {release} {name}: allow-matrix policy of {row} names the L7 owner {owner!r}, "
