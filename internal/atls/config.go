@@ -78,6 +78,8 @@ type Config struct {
 
 	// HandshakeTimeout bounds the whole handshake, attestation and PeerVerifier included. Zero
 	// means DefaultHandshakeTimeout. Dial also honours the context deadline, whichever is sooner.
+	// The attestation component sets its own 10 s read and write deadline on the exchange at the
+	// listener and, in the mutual mode, at the dialer, so a value above 10 s does not lengthen it.
 	HandshakeTimeout time.Duration
 
 	// ChannelLifetime bounds PeerAttestation.ValidUntil. Zero means DefaultChannelLifetime.
@@ -132,6 +134,17 @@ func (p *prepared) attestsPeer() bool {
 		return p.role == roleClient
 	case ModeClient:
 		return p.role == roleServer
+	}
+	return true
+}
+
+// presentsReport reports whether this end presents its own attestation report in its mode.
+func (p *prepared) presentsReport() bool {
+	switch p.mode {
+	case ModeServer:
+		return p.role == roleServer
+	case ModeClient:
+		return p.role == roleClient
 	}
 	return true
 }
@@ -314,6 +327,7 @@ func (p *prepared) connTLS(rec *recorder) *tls.Config {
 				return err
 			}
 		}
+		rec.setLeaf(cs.PeerCertificates[0])
 		return nil
 	}
 	return cfg
