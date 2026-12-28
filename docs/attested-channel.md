@@ -135,9 +135,10 @@ caller's configuration.
 ## What a returned channel guarantees (fail closed)
 
 `Dial` and `Accept` return a connection only when **all** of the following hold. Any other outcome
-returns a refusal and closes the connection, with one exception: the dialer of a one-sided mode does
-not hold its connection after a failed attestation, which stays open until a garbage collection
-(N8, see [how each end runs CMC](#how-each-end-runs-cmc)).
+returns a refusal and closes the connection, with one exception: the dialer of a one-sided mode,
+whose connection CMC's own `Dial` owns, leaves it open after a failed attestation until a garbage
+collection (N8), and against a silent server until the server or keep-alive ends it (Finding 2).
+See [how each end runs CMC](#how-each-end-runs-cmc).
 
 1. **TLS 1.3 with mutual certificate authentication.** This holds whatever the caller's `tls.Config`
    allows: the wrapper forces TLS 1.3 as the minimum and requires a client certificate. Key exchange
@@ -171,9 +172,11 @@ A returned connection has no read or write deadline left over from the handshake
 
 - **The listener** runs CMC's listener on the TCP connection it accepted.
 - **The mutual dialer** does not use CMC's `Dial`. It opens the TCP connection and the TLS session
-  itself and runs CMC's listener side over them, through a one-shot CMC listener: in the mutual mode
-  the side CMC plays changes nothing on the wire. Owning the connection, it closes it on every
-  refusal and at the handshake deadline.
+  itself and runs CMC's listener side over them, through a one-shot CMC listener. In the mutual mode
+  the side CMC plays changes nothing on the wire: CMC reads it in one place, `convertAttestMode`
+  (`attestedtls/attestation.go:427-451`), which gives both sides the same answer
+  (`TestDialerWireUnchanged`, `TestMutualBothRunListenerSide`). Owning the connection, it closes it
+  on every refusal and at the handshake deadline.
 - **The dialer of a one-sided mode** uses CMC's own `Dial`, because there the side CMC plays
   decides who attests. The wrapper holds no connection before `Dial` returns, and `Dial` does not
   close the connection of a failed attestation (N8) nor bound the attestation phase (Finding 2).
