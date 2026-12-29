@@ -171,8 +171,9 @@ A returned connection has no read or write deadline left over from the handshake
 ## How each end runs CMC
 
 - **The listener** runs CMC's listener on the TCP connection it accepted.
-- **The mutual dialer** does not use CMC's `Dial`. It opens the TCP connection and the TLS session
-  itself and runs CMC's listener side over them, through a one-shot CMC listener. In the mutual mode
+- **The mutual dialer** does not use CMC's `Dial`. It opens the TCP connection itself, wraps it in a
+  TLS client and runs CMC's listener side over it, through a one-shot CMC listener; CMC's listener
+  side does the TLS handshake. In the mutual mode
   the side CMC plays changes nothing on the wire: CMC reads it in one place, `convertAttestMode`
   (`attestedtls/attestation.go:427-451`), which gives both sides the same answer
   (`TestDialerWireUnchanged`, `TestMutualBothRunListenerSide`). Owning the connection, it closes it
@@ -181,7 +182,7 @@ A returned connection has no read or write deadline left over from the handshake
   decides who attests. The wrapper holds no connection before `Dial` returns, and `Dial` does not
   close the connection of a failed attestation (N8) nor bound the attestation phase (Finding 2).
 
-On every end the wrapper decides on the peer inside CMC's result callback, which runs before CMC
+On every end that attests its peer the wrapper decides on the peer inside CMC's result callback, which runs before CMC
 sends its handshake-complete message: the verdict rules, the evidence validity, the `PeerVerifier`,
 then the evidence validity again once the verifier accepted. A refusal by any of them makes CMC
 send `success: false`. The validity is checked once more when the connection is returned.
