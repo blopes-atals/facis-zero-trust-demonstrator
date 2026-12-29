@@ -197,7 +197,13 @@ until it returns.
 The verifier runs inside CMC's exchange, and CMC's listener gives that exchange a fixed 10 s read
 and write deadline from its start, on the listener, on the mutual dialer, and for a one-sided
 dialer on the server it talks to. A `PeerVerifier` that takes longer fails the handshake whatever
-`HandshakeTimeout` says.
+`HandshakeTimeout` says, except on the dialer of a one-sided mode with a `HandshakeTimeout` above
+10 s. There the 10 s count only at the server, and each end sends its `success: true` before it
+reads the other's: the server gives up at its deadline and closes, and the dialer, once its verifier
+returns, can still read the `success: true` the server had already sent. If the server's close has
+not reached the dialer when it sends its own message, `Dial` returns a connection the server has
+already closed (`TestOneSidedSlowVerifierGetsClosedChannel`, through a relay that holds the close
+back); if it has, the dialer's write fails and `Dial` refuses with `ErrNotAttested`.
 
 ## Attestation modes
 
