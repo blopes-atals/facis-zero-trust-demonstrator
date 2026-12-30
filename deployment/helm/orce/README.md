@@ -20,7 +20,7 @@ installs it from each release; the steps are in
 | `imagePullSecrets` | `[]` | docker-registry Secrets, for a private registry |
 | `credentialsSecret` | `orce-credentials` | ORCE_ADMIN_USER, ORCE_ADMIN_PASSWORD_HASH, ORCE_HTTP_USER, ORCE_HTTP_PASSWORD_HASH, ORCE_READ_TOKEN; never rendered by the chart |
 | `serviceAccountName` | `orce` | managed outside the chart; the BDD pool binds it as deployer |
-| `ingress.host` | `orce.85-215-131-155.sslip.io` | **interim**: the sslip.io name of the IONOS load balancer, until the client's DNS name exists; the deploy workflow and the documented install set it |
+| `ingress.host` | — (required) | the public DNS name of ORCE; the deploy workflow takes it from the secret `ORCE_HOST`, the documented install from the private values file |
 | `ingress.className` | `ztd-public` | the cluster's Traefik |
 | `ingress.clusterIssuer` | `ztd-public-acme` | cert-manager ClusterIssuer |
 | `ingress.tlsSecretName` | `orce-public-tls` | where cert-manager writes the certificate |
@@ -30,6 +30,7 @@ installs it from each release; the steps are in
 `deployment/ingress/traefik-tls-options.yaml` sets to a TLS 1.3 minimum for every host it
 terminates. The chart does not create a TLSOption: a second `default` would make Traefik drop both.
 
-**Shared host.** On IONOS the interim host also routes `/dev` and `/dev/fscloud` to another
+**Shared host.** On IONOS the interim host (the load balancer's sslip.io name, until the client's
+DNS name exists) also routes `/dev` and `/dev/fscloud` to another
 ORCE in `xfsc-orce-dev`. Traefik prefers the longer path, so those stay where they are and
 everything else on the host reaches this ORCE.

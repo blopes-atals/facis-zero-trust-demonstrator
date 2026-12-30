@@ -1,0 +1,4 @@
+# A site that forgot its Keycloak host: refused, not deployed on another.
+# expect: keycloak.publicUrl must be an HTTPS origin
+keycloak:
+  publicUrl: ""

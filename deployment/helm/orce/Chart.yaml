@@ -5,7 +5,7 @@ description: >-
   existing Secret, the public HTTPS endpoint through the cluster's ingress with a cert-manager
   certificate, and the network policy that admits only its own namespace and the ingress controller.
 type: application
-version: 0.1.0
+version: 0.2.0
 appVersion: "0.1.0"
 keywords:
   - facis

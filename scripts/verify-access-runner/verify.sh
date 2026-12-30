@@ -61,7 +61,8 @@ docker network create "$net" >/dev/null
 docker run -d --name "$kc" --network "$net" -p "127.0.0.1:$port:8443" -v "$work/tls:/certs:ro" \
   -e KC_BOOTSTRAP_ADMIN_USERNAME=admin -e KC_BOOTSTRAP_ADMIN_PASSWORD="$admin_pass" "$kc_image" start-dev \
   --https-certificate-file=/certs/tls.crt --https-certificate-key-file=/certs/tls.key >/dev/null
-helm template kc deployment/helm/facis-ztd-keycloak --set accessRunner.enabled=true --set accessRunner.secretRef.name=runner \
+helm template kc deployment/helm/facis-ztd-keycloak -f deployment/helm/facis-ztd-keycloak/ci/values.yaml \
+  --set accessRunner.enabled=true --set accessRunner.secretRef.name=runner \
   --set "accessRunner.redirectUris={$redirect}" >"$work/keycloak.yaml"
 python3 - "$work/keycloak.yaml" "$work/realm.json" <<'PY'
 import sys, yaml

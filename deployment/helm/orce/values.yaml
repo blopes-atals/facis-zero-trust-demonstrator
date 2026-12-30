@@ -31,8 +31,8 @@ resources:
 # annotation; TLS 1.3 as the minimum is the ingress controller's default TLSOption
 # (deployment/ingress/traefik-tls-options.yaml), so the Ingress names no TLS option of its own.
 ingress:
-  # Interim: the sslip.io name of the IONOS load balancer, until the client's DNS name exists.
-  host: orce.85-215-131-155.sslip.io
+  # Required: the public DNS name of ORCE. No default: empty is refused.
+  host: ""
   className: ztd-public
   clusterIssuer: ztd-public-acme
   tlsSecretName: orce-public-tls

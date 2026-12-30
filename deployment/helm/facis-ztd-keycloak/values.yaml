@@ -1,4 +1,5 @@
-# Defaults match the existing IONOS deployment. No credentials belong in Git.
+# The hosts are required: keycloak.publicUrl and ui.origin have no default. The other defaults match
+# the existing IONOS deployment. No credentials belong in Git.
 deployment:
   # existing: realm only; adopt: take existing workloads into Helm; new: fresh deployment.
   mode: existing
@@ -8,7 +9,8 @@ deployment:
   runtimeSecret: keycloak-secrets
 
 keycloak:
-  publicUrl: https://keycloak.85.215.131.155.sslip.io
+  # Required: the public HTTPS origin of Keycloak, https://<host>. Empty is refused.
+  publicUrl: ""
   # Ignored in existing mode; used in new/adopt mode. Empty preserves the adopted image.
   image: quay.io/keycloak/keycloak:26.7.4@sha256:82a77884f3af238beab1e7afd63b5f530e1b5c0590bd7aa60b40a40463e29b2c
   resources:
@@ -47,7 +49,8 @@ personas:
   # With neither source, create random passwords once and preserve them via lookup.
 
 ui:
-  origin: https://orce.85-215-131-155.sslip.io
+  # Required: the public HTTPS origin of ORCE, https://<host>. Empty is refused.
+  origin: ""
   # Empty values resolve to /dev/ztd/oidc/* and /dev/facis-demo/ under origin.
   callbackUrl: ""
   frontchannelLogoutUrl: ""

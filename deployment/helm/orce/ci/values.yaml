@@ -1,3 +1,5 @@
-# Renders the chart in CI: a placeholder digest; never deployed as is.
+# Renders the chart in CI: a placeholder digest and host; never deployed as is.
 image:
   digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+ingress:
+  host: orce.example.org

@@ -1,0 +1,4 @@
+# A site that forgot its host: refused, or the deploy would move ORCE to another name.
+# expect: ingress.host must be a fully qualified DNS name
+ingress:
+  host: ""

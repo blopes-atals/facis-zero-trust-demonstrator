@@ -1,0 +1,4 @@
+# A site that forgot its ORCE host: refused, or every login URL would point elsewhere.
+# expect: ui.origin must be an HTTPS origin
+ui:
+  origin: ""

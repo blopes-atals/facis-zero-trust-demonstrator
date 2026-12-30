@@ -96,8 +96,7 @@ HELM_DRIVER=configmap helm upgrade --install orce deployment/helm/orce --namespa
 ```
 
 `IONOS_ORCE_VALUES` is the path of the site's private values file, kept outside the repository in the
-team's password manager. It holds the public host, so that the install does not depend on the chart's
-default:
+team's password manager. It holds the public host, which the chart requires and has no default for:
 
 ```yaml
 ingress:

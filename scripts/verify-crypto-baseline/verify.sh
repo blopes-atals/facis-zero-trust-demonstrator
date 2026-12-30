@@ -48,7 +48,7 @@ check "the rendered SPIRE server configuration sets ca_key_type ec-p256" \
 kc_image=$(sed -n 's/^  image: \(quay.io\/keycloak\/.*\)/\1/p' deployment/helm/facis-ztd-keycloak/values.yaml)
 cli_image=$(sed -n 's/^  image: \(docker.io\/adorsys\/.*\)/\1/p' deployment/helm/facis-ztd-keycloak/values.yaml)
 admin_pass=$(openssl rand -hex 16)
-helm template kc deployment/helm/facis-ztd-keycloak >"$work/keycloak.yaml"
+helm template kc deployment/helm/facis-ztd-keycloak -f deployment/helm/facis-ztd-keycloak/ci/values.yaml >"$work/keycloak.yaml"
 yaml_get "$work/keycloak.yaml" ConfigMap '"facis-ztd.json" in d.get("data", {})' 'd["data"]["facis-ztd.json"]' >"$work/realm.json"
 # The same realm without its key providers: what an installation from before the baseline holds.
 python3 - "$work/realm.json" "$work/realm-before.json" <<'PY'

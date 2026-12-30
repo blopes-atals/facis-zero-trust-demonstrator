@@ -23,14 +23,15 @@ already created on your computer. Keep that file outside Git.
 ### IONOS private values
 
 The hosts of the IONOS cluster come from a private values file, kept outside Git in the team's
-password manager, not from the chart's defaults. `IONOS_KEYCLOAK_VALUES` below is its path:
+password manager: the chart has no default for them and refuses to render without them.
+`IONOS_KEYCLOAK_VALUES` below is its path:
 
 ```yaml
 keycloak:
   publicUrl: https://<the public host of Keycloak>
 ui:
   origin: https://<the public host of ORCE>
-  # Empty: derived from origin. Replaces the full URLs of dev-contract.yaml or of the release.
+  # Empty: derived from origin. Clears the full URLs an earlier release may have stored.
   callbackUrl: ""
   frontchannelLogoutUrl: ""
   backchannelLogoutUrl: ""
@@ -137,8 +138,8 @@ Override any exact URL using the `ui.*Url` values. All callback/logout URLs must
 under the same UI origin; wildcard redirects are rejected.
 
 If release `ztd-identity` is already installed, update it without replacing existing
-deployment or credential settings. The explicit URL values file overrides any prior
-URL overrides retained in the release, and the private file after it sets the hosts:
+deployment or credential settings. `dev-contract.yaml` clears any prior URL overrides
+retained in the release, and the private file after it sets the hosts:
 
 ```bash
 helm upgrade ztd-identity ./deployment/helm/facis-ztd-keycloak \
@@ -150,14 +151,20 @@ helm upgrade ztd-identity ./deployment/helm/facis-ztd-keycloak \
 
 `--reset-then-reuse-values` keeps the values given to the release and takes the defaults of this
 chart version. With `--reuse-values`, a release installed before `accessRunner` was added to the
-chart lacks that value, and the upgrade fails without changing anything (the comment at the top of
-`dev-contract.yaml` still names that flag). The server image follows the
+chart lacks that value, and the upgrade fails without changing anything. The server image follows the
 chart's default too, unless the release sets `keycloak.image`: compare it with the running image
 first, and set `keycloak.image=""` in adopt mode to keep the running one.
 
 The connection ConfigMap and realm configuration are rendered from the chart source.
 Use the chart for deployment; private Secret references supply the persona passwords.
 No credential values are included in this contribution.
+
+## Update 0.2.0: the hosts are required
+
+`keycloak.publicUrl` and `ui.origin` have no default any more, and the examples name no host. An
+install or upgrade is refused, and changes nothing, when either host is neither given nor kept from
+the release. The upgrades above keep the stored hosts; `--reset-values` does not. Give both, as in
+the commands above.
 
 ## Update 0.1.2: basic default client scope
 

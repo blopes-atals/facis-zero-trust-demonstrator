@@ -1,0 +1,5 @@
+# Renders the chart in CI: placeholder hosts; never deployed as is.
+keycloak:
+  publicUrl: https://keycloak.example.org
+ui:
+  origin: https://orce.example.org

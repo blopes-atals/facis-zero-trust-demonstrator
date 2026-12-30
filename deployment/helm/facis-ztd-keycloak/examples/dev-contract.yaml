@@ -1,12 +1,11 @@
-# Apply with --reuse-values to retain this release's workload and credential settings.
-keycloak:
-  publicUrl: https://keycloak.85.215.131.155.sslip.io
+# Apply with --reset-then-reuse-values to retain this release's workload and credential settings, and
+# with the site's private values after this file: they carry keycloak.publicUrl and ui.origin.
 realm:
   enabled: true
   clientEnabled: true
 ui:
-  origin: https://orce.85-215-131-155.sslip.io
-  callbackUrl: https://orce.85-215-131-155.sslip.io/dev/ztd/oidc/callback
-  frontchannelLogoutUrl: https://orce.85-215-131-155.sslip.io/dev/ztd/oidc/frontchannel-logout
-  backchannelLogoutUrl: https://orce.85-215-131-155.sslip.io/dev/ztd/oidc/backchannel-logout
-  postLogoutRedirectUrl: https://orce.85-215-131-155.sslip.io/dev/facis-demo/
+  # Empty: derived from ui.origin. Clears the full URLs an earlier release may have stored.
+  callbackUrl: ""
+  frontchannelLogoutUrl: ""
+  backchannelLogoutUrl: ""
+  postLogoutRedirectUrl: ""
