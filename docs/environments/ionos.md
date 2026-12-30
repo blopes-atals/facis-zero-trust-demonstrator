@@ -91,7 +91,17 @@ kubectl -n ztd-orce create secret generic orce-credentials \
   --from-literal=ORCE_READ_TOKEN="$read_token"
 
 HELM_DRIVER=configmap helm upgrade --install orce deployment/helm/orce --namespace ztd-orce \
-  --rollback-on-failure --wait --set-string image.repository="${IMAGE%@*}" --set-string image.digest="${IMAGE#*@}"
+  --rollback-on-failure --wait -f "${IONOS_ORCE_VALUES:?set it to the private values file}" \
+  --set-string image.repository="${IMAGE%@*}" --set-string image.digest="${IMAGE#*@}"
+```
+
+`IONOS_ORCE_VALUES` is the path of the site's private values file, kept outside the repository in the
+team's password manager. It holds the public host, so that the install does not depend on the chart's
+default:
+
+```yaml
+ingress:
+  host: <the public host of ORCE>
 ```
 
 `HELM_DRIVER=configmap` keeps the release where the pipeline's deployer, which may not read
@@ -110,7 +120,8 @@ kubectl -n ztd-orce get deployment orce -o jsonpath='{.spec.template.spec.contai
 kubectl -n ztd-orce logs deployment/orce --tail=5          # one JSON object per line
 kubectl -n ztd-orce get networkpolicy orce-ingress
 kubectl -n ztd-orce get certificate orce-public-tls                   # READY True
-curl -sS -o /dev/null -w '%{http_code}\n' https://orce.85-215-131-155.sslip.io/   # 200
+host=$(kubectl -n ztd-orce get ingress orce -o jsonpath='{.spec.rules[0].host}')
+curl -sS -o /dev/null -w '%{http_code}\n' "https://$host/"   # 200
 ```
 
 The rollout completes, the image is the digest you pushed, and the log lines are JSON objects with
@@ -120,10 +131,14 @@ host answers over HTTPS with a Let's Encrypt certificate from the ClusterIssuer 
 TLS 1.3 minimum is the controller's default TLSOption
 (`deployment/ingress/traefik-tls-options.yaml`), not the chart's.
 
-The host `orce.85-215-131-155.sslip.io` is **interim**: the sslip.io name of the load balancer, until
-the client's DNS name for the demonstrator exists. Then an A record for that name points at the
+The host in use is **interim**: an sslip.io name of the load balancer, until the client's DNS name
+for the demonstrator exists. Then an A record for that name points at the
 load balancer (`kubectl -n ztd-edge get service ztd-edge-traefik -o jsonpath='{.status.loadBalancer.ingress[0].ip}'`)
-and the release sets `ingress.host` to it. The interim host also routes `/dev` and `/dev/fscloud` to
+and the new name replaces the old one in the private values file, in the environment secret `ORCE_HOST`
+and in Keycloak's private values (`ui.origin`, [its chart](../../deployment/helm/facis-ztd-keycloak/README.md#ionos-private-values)).
+One run of the deploy workflow by hand with `change_host` then moves ORCE, and an upgrade of the
+Keycloak release with its private values moves the login URLs. Those URLs are under `/dev/ztd/`, so the
+new host needs the `/dev` route below before the login works on it. The interim host also routes `/dev` and `/dev/fscloud` to
 another ORCE in `xfsc-orce-dev`; those paths stay there.
 
 **Adopting the hand-installed ORCE.** A cluster installed before the chart runs ORCE from the
@@ -391,6 +406,10 @@ with a deployer identity that holds rights in `ztd-orce` only, one run at a time
 rollout, the running digest and HTTPS on the host. Until it is switched on, a run deploys nothing and
 says so in a notice.
 
+The public host comes from the environment secret `ORCE_HOST`, so that the public logs mask it. A run
+stops before it changes anything when the secret is missing, or when it differs from the host ORCE is
+installed on; only a run started by hand with `change_host` moves ORCE to another host.
+
 To switch it on:
 
 1. Stage 3 is done once by hand, so the namespace, ORCE's ServiceAccount and `orce-credentials`
@@ -409,7 +428,8 @@ To switch it on:
    in stage 5, with that token instead of a short-lived one) and hands it to a maintainer.
 4. A maintainer creates the GitHub environment `ionos` (required reviewers and the deployment
    branch `main`, since `workflow_run` runs on the default branch), stores the kubeconfig as its
-   secret `IONOS_DEPLOY_KUBECONFIG`, and sets the repository variable `IONOS_DEPLOY_ENABLED` to `true`.
+   secret `IONOS_DEPLOY_KUBECONFIG` and the public host of stage 3 as its secret `ORCE_HOST`, and sets
+   the repository variable `IONOS_DEPLOY_ENABLED` to `true`.
 5. If the release's GHCR package is private, a docker-registry Secret in `ztd-orce` and
    `imagePullSecrets` in the chart's values, or the package made public.
 6. With Harbor selected (repository variables `HARBOR_HOST` and `HARBOR_PROJECT`), the environment

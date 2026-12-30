@@ -17,7 +17,28 @@ PVCs are already in namespace `keycloak`. This chart can take those resources in
 Helm while retaining their specs, image references, credentials and volume bindings.
 
 Use Helm 3.17+ or Helm 4, the existing IONOS kubeconfig and the credentials JSON file
-already created on your computer. Keep that file outside Git. Check the current
+already created on your computer. Keep that file outside Git.
+
+### IONOS private values
+
+The hosts of the IONOS cluster come from a private values file, kept outside Git in the team's
+password manager, not from the chart's defaults. `IONOS_KEYCLOAK_VALUES` below is its path:
+
+```yaml
+keycloak:
+  publicUrl: https://<the public host of Keycloak>
+ui:
+  origin: https://<the public host of ORCE>
+  # Empty: derived from origin. Replaces the full URLs of dev-contract.yaml or of the release.
+  callbackUrl: ""
+  frontchannelLogoutUrl: ""
+  backchannelLogoutUrl: ""
+  postLogoutRedirectUrl: ""
+```
+
+### Adopt the running Keycloak
+
+Check the current
 context before adopting resources:
 
 ```bash
@@ -31,6 +52,7 @@ helm upgrade --install ztd-identity ./deployment/helm/facis-ztd-keycloak \
   --namespace keycloak \
   --take-ownership \
   --set deployment.mode=adopt \
+  -f "${IONOS_KEYCLOAK_VALUES:?set it to the private values file}" \
   --set-file personas.credentialsJSON="$HOME/.config/facis-ztd/keycloak-credentials.json" \
   --wait --timeout 20m
 ```
@@ -88,10 +110,9 @@ External composite role grants must still be checked during live role acceptance
 
 ## ORCE integration contract
 
-Default issuer:
-`https://keycloak.85.215.131.155.sslip.io/realms/facis-ztd`
+Issuer: `<keycloak.publicUrl>/realms/facis-ztd`.
 
-Default UI origin: `https://orce.85-215-131-155.sslip.io`.
+UI origin: `ui.origin`.
 
 | Purpose | Exact path under the UI origin |
 |---|---|
@@ -113,14 +134,22 @@ under the same UI origin; wildcard redirects are rejected.
 
 If release `ztd-identity` is already installed, update it without replacing existing
 deployment or credential settings. The explicit URL values file overrides any prior
-URL overrides retained in the release:
+URL overrides retained in the release, and the private file after it sets the hosts:
 
 ```bash
 helm upgrade ztd-identity ./deployment/helm/facis-ztd-keycloak \
-  --namespace keycloak --reuse-values \
+  --namespace keycloak --reset-then-reuse-values \
   -f ./deployment/helm/facis-ztd-keycloak/examples/dev-contract.yaml \
+  -f "${IONOS_KEYCLOAK_VALUES:?set it to the private values file}" \
   --wait --timeout 20m
 ```
+
+`--reset-then-reuse-values` keeps the values given to the release and takes the defaults of this
+chart version. With `--reuse-values`, a release installed before `accessRunner` was added to the
+chart lacks that value, and the upgrade fails without changing anything (the comment at the top of
+`dev-contract.yaml` still names that flag). The server image follows the
+chart's default too, unless the release sets `keycloak.image`: compare it with the running image
+first, and set `keycloak.image=""` in adopt mode to keep the running one.
 
 The connection ConfigMap and realm configuration are rendered from the chart source.
 Use the chart for deployment; private Secret references supply the persona passwords.
@@ -140,7 +169,8 @@ remain unchanged. Apply the update to an installed release with:
 
 ```bash
 helm upgrade ztd-identity ./deployment/helm/facis-ztd-keycloak \
-  --namespace keycloak --reuse-values \
+  --namespace keycloak --reset-then-reuse-values \
+  -f "${IONOS_KEYCLOAK_VALUES:?set it to the private values file}" \
   --wait --timeout 20m
 ```
 
@@ -229,6 +259,7 @@ helm upgrade ztd-identity ./deployment/helm/facis-ztd-keycloak \
   --namespace keycloak --reset-values \
   --set deployment.mode=adopt \
   -f ./deployment/helm/facis-ztd-keycloak/examples/openbao.yaml \
+  -f "${IONOS_KEYCLOAK_VALUES:?set it to the private values file}" \
   --wait --timeout 20m
 ```
 

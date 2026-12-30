@@ -20,7 +20,7 @@ installs it from each release; the steps are in
 | `imagePullSecrets` | `[]` | docker-registry Secrets, for a private registry |
 | `credentialsSecret` | `orce-credentials` | ORCE_ADMIN_USER, ORCE_ADMIN_PASSWORD_HASH, ORCE_HTTP_USER, ORCE_HTTP_PASSWORD_HASH, ORCE_READ_TOKEN; never rendered by the chart |
 | `serviceAccountName` | `orce` | managed outside the chart; the BDD pool binds it as deployer |
-| `ingress.host` | `orce.85-215-131-155.sslip.io` | **interim**: the sslip.io name of the IONOS load balancer, until the client's DNS name exists |
+| `ingress.host` | `orce.85-215-131-155.sslip.io` | **interim**: the sslip.io name of the IONOS load balancer, until the client's DNS name exists; the deploy workflow and the documented install set it |
 | `ingress.className` | `ztd-public` | the cluster's Traefik |
 | `ingress.clusterIssuer` | `ztd-public-acme` | cert-manager ClusterIssuer |
 | `ingress.tlsSecretName` | `orce-public-tls` | where cert-manager writes the certificate |
