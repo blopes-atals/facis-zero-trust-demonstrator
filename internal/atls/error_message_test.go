@@ -919,8 +919,8 @@ func TestDialerClosesAfterRefusal(t *testing.T) {
 
 // The one-sided modes keep CMC's Dial (conn.go, dialComponent) and with it N8: a dialer in
 // ModeClient refused by a hand-made server that reports failure leaves the connection open after
-// Dial returned, with collection off, until a forced collection closes it. A documented limitation
-// of those modes, which no gateway uses.
+// Dial returned, with collection off, until a forced collection closes it. A departure from ZT-33
+// that was declined and is to be corrected; no gateway uses those modes.
 func TestOneSidedDialerKeepsConnection(t *testing.T) {
 	f := newFixture(t)
 	cc := withMode(f.a.Config(t, f.b), atls.ModeClient)

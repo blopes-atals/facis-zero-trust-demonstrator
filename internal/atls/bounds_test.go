@@ -449,7 +449,8 @@ func TestOneSidedVerifierCancelled(t *testing.T) {
 // The dialer of a one-sided mode whose verifier outlives the deadline: CMC tells the server
 // success:false at the deadline and the server closes the connection, but the dialer's own socket
 // stays open until a garbage collection finalises it (N8). CMC's Dial does not close it and the
-// wrapper never holds it. A documented limitation of those modes, which no gateway uses.
+// wrapper never holds it. A departure from ZT-33 that was declined and is to be corrected; no gateway
+// uses those modes.
 func TestOneSidedVerifierTimeoutLeavesSocket(t *testing.T) {
 	f := newFixture(t)
 	sc := withMode(f.b.Config(t, f.a), atls.ModeServer)
