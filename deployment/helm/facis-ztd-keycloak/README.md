@@ -14,7 +14,8 @@ This chart supplies realm configuration and deployment support for the demonstra
 The existing Deployment `keycloak`, StatefulSet `postgres`, Services `keycloak` and
 `postgres`, Ingress `keycloak`, runtime Secret `keycloak-secrets` and the database
 PVCs are already in namespace `keycloak`. This chart can take those resources into
-Helm while retaining their specs, image references, credentials and volume bindings.
+Helm while retaining their specs, credentials, volume bindings and images, except the server image
+unless `keycloak.image` is empty.
 
 Use Helm 3.17+ or Helm 4, the existing IONOS kubeconfig and the credentials JSON file
 already created on your computer. Keep that file outside Git.
@@ -255,7 +256,8 @@ are `keycloak/admin` and `keycloak/personas/<persona>`; the store converts them 
 `secret/data/...` API paths. Each persona contains `password`; admin contains
 `username` and `password`. Populate OpenBao with the existing values before switching.
 Use `--reset-values` when switching sources and explicitly restate `deployment.mode`
-and any customized settings so a prior `personas.credentialsJSON` is not retained:
+and any customized settings so a prior `personas.credentialsJSON` is not retained. If the release was
+adopted with `keycloak.image=""`, add `--set keycloak.image=""` here too, or the server image changes:
 
 ```bash
 helm upgrade ztd-identity ./deployment/helm/facis-ztd-keycloak \
