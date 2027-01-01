@@ -45,6 +45,9 @@ context before adopting resources:
 kubectl config current-context
 ```
 
+**The command below replaces the running server image** with the one the chart pins. To keep the
+running image, add `--set keycloak.image=""` to it.
+
 Run from the repository root using the chart source:
 
 ```bash
